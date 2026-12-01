@@ -1,3 +1,2 @@
-add_library(willow_cmd INTERFACE)
-target_include_directories(willow_cmd INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
-
+add_library(zenith_cmd INTERFACE)
+target_include_directories(zenith_cmd INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})

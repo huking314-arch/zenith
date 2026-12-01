@@ -1,7 +1,9 @@
-#ifndef INC_4PI_STATE_HPP
-#define INC_4PI_STATE_HPP
+#ifndef ZENITH_STATE_HPP
+#define ZENITH_STATE_HPP
 
 #include "SeqBuf.hpp"
+#include <array>
+#include <cstdint>
 #include <utility>
 
 namespace state
@@ -58,4 +60,24 @@ struct ImuState
     Vector3 accel; /**< Accelerometer readings (m/s^2). */
 };
 
-#endif //INC_4PI_STATE_HPP
+// Wheel index 0..3 corresponds to C620 ESC ID 1..4.
+struct ChassisState
+{
+    std::array<float, 4> speed_rad_s;
+    std::array<float, 4> current_a;
+    std::array<uint8_t, 4> error_code;
+    uint8_t online_mask;
+    uint32_t timestamp_ms; // Publication time, not the last feedback time.
+};
+
+// The skeleton populates joint 0 only; check the online bit before using a joint.
+struct ArmState
+{
+    std::array<float, 6> position_rad;
+    std::array<float, 6> speed_rad_s;
+    std::array<uint16_t, 6> status;
+    uint8_t online_mask;
+    uint32_t timestamp_ms;
+};
+
+#endif //ZENITH_STATE_HPP
