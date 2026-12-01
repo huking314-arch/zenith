@@ -1,0 +1,8 @@
+add_subdirectory(bmi088)
+add_subdirectory(buzzer)
+add_subdirectory(dmlcd)
+add_subdirectory(dmlcd_key)
+add_subdirectory(flash)
+add_subdirectory(logging)
+add_subdirectory(ws2812)
+add_subdirectory(motor)

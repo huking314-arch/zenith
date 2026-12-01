@@ -1,0 +1,3 @@
+add_library(4pi_led_task led_task.cpp)
+target_include_directories(4pi_led_task PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(4pi_led_task PUBLIC stm32cubemx 4pi_ws2812)

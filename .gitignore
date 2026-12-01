@@ -10,3 +10,6 @@ scripts/arm_design_study/runs/
 scripts/arm_design_study/results/
 
 .wrangler/
+firmware/build/
+firmware/.mxproject
+firmware/fix_linker_memory.log

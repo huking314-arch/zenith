@@ -1,0 +1,8 @@
+add_subdirectory(3rdparty)
+add_subdirectory(algo)
+add_subdirectory(cmd)
+add_subdirectory(modules)
+add_subdirectory(state)
+add_subdirectory(tasks)
+add_subdirectory(ui)
+add_subdirectory(utility)
