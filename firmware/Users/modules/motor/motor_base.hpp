@@ -1,7 +1,6 @@
 #ifndef INC_4PI_MOTOR_BASE_HPP
 #define INC_4PI_MOTOR_BASE_HPP
 
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <main.h>
@@ -58,20 +57,26 @@ class MotorBase {
     virtual bool disable() = 0;
     virtual bool setSpeedRadPerSec(float speed_rad_s) = 0;
     virtual void poll() {}
-    virtual void onCanRx(const uint8_t *data, uint32_t len) {}
+    virtual void onCanRx(const uint8_t *, uint32_t) {}
 
     [[nodiscard]] MotorFeedback feedback();
     [[nodiscard]] uint32_t updatedAtMs() const;
     [[nodiscard]] bool isOnline(uint32_t timeout_ms = 500) const;
     [[nodiscard]] uint16_t status() const;
-    [[nodiscard]] const char* statusStr() const;
+    [[nodiscard]] virtual const char* statusStr() const;
 
+    /// After CubeMX initializes the handle, construct all motors before calling initBus.
+    /// Each RX standard ID must be unique on its bus (up to 32 motors).
+    /// Stop RX and control before destroying motors.
     static bool initBus(FDCAN_HandleTypeDef *hfdcan);
     static bool initCanBus(FDCAN_HandleTypeDef *hfdcan);
+    static uint32_t registeredCount(FDCAN_HandleTypeDef *hfdcan);
+    static bool sendClassicFrame(FDCAN_HandleTypeDef *hfdcan, uint32_t std_id,
+                                 const uint8_t *data, uint32_t len);
     static void dispatchFromIsr(FDCAN_HandleTypeDef *hfdcan, uint32_t rx_fifo0_its);
     static void logCanTxFailure(FDCAN_HandleTypeDef *handle, uint32_t std_id);
     static void noteCanTxResult(FDCAN_HandleTypeDef *handle, bool ok);
-    static CanBusDiag snapshotCanBusDiag(bool reset);
+    static CanBusDiag snapshotCanBusDiag(FDCAN_HandleTypeDef *hfdcan, bool reset = false);
 
   protected:
     [[nodiscard]] bool sendStdFrame(uint32_t std_id, const uint8_t *data,
@@ -80,13 +85,12 @@ class MotorBase {
                         float position_rad, uint16_t raw_position = 0,
                         uint16_t raw_velocity = 0, uint16_t raw_torque = 0,
                         uint8_t raw_status = 0);
+    void setFeedbackPosition(float position_rad);
     void setStatus(uint16_t status);
 
     [[nodiscard]] FDCAN_HandleTypeDef *canHandle() const;
     [[nodiscard]] uint32_t txStdId() const;
     [[nodiscard]] uint32_t rxStdId() const;
-
-    static uint32_t dlcToLength(uint32_t dlc);
 
   private:
     FDCAN_HandleTypeDef *m_can_handle;
@@ -95,10 +99,6 @@ class MotorBase {
     SeqBuf<MotorFeedback> m_feedback_seq;
     std::atomic<uint32_t> m_updated_at_ms{0};
     std::atomic<uint16_t> m_status{0};
-
-    static inline std::array<MotorBase*, 128> s_registry{};
-    static inline FDCAN_HandleTypeDef* s_can_handle = nullptr;
-    static inline bool s_bus_inited = false;
 };
 
 } // namespace motor

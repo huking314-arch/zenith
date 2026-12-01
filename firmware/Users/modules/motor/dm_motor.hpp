@@ -114,7 +114,6 @@ namespace motor
     {
         uint16_t can_id{};
         uint16_t master_id{};
-        bool classic_can{false};
     };
 
     class DmMotor final : public MotorBase
@@ -128,7 +127,7 @@ namespace motor
         bool setSpeedRadPerSec(float speed_rad_s) override;
         void onCanRx(const uint8_t* data, uint32_t len) override;
 
-        static bool upgradeBaudrate(FDCAN_HandleTypeDef* hfdcan);
+        [[nodiscard]] const char* statusStr() const override;
 
         bool sendMitFrame(float p_des, float v_des, float kp, float kd, float t_ff) const;
         bool sendPosVelFrame(float p_des, float v_des) const;
@@ -147,12 +146,9 @@ namespace motor
         bool clearError() const;
 
     private:
-        bool sendFdFrame(const uint8_t* data) const;
-
         static constexpr float uint_to_float(int x_int, int bits, float x_min, float x_max);
         static constexpr int float_to_uint(float x, int bits, float x_min, float x_max);
 
-        DmMotorConfig m_config;
         float m_target_speed_rad_s{};
 
         float m_p_min{J4310Model::P_MIN};
@@ -165,8 +161,6 @@ namespace motor
         float m_kp_max{J4310Model::KP_MAX};
         float m_kd_min{J4310Model::KD_MIN};
         float m_kd_max{J4310Model::KD_MAX};
-
-        mutable FDCAN_TxHeaderTypeDef m_tx_header{};
     };
 
     constexpr float DmMotor::uint_to_float(const int x_int, const int bits,

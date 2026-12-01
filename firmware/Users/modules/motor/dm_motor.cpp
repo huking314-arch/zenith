@@ -1,11 +1,9 @@
 #include "dm_motor.hpp"
-#include "fdcan.h"
+#include "can_detail.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstring>
-
-#define ITCM_FUNC __attribute__((section(".itcm_text")))
 
 namespace {
 constexpr std::array<uint8_t, 8> kEnableFrameData = {0xFF, 0xFF, 0xFF, 0xFF,
@@ -38,37 +36,10 @@ void put_u16_le(uint8_t* dst, const uint16_t value)
 
 namespace motor {
 DmMotor::DmMotor(FDCAN_HandleTypeDef *can_handle, const DmMotorConfig &config)
-    : MotorBase(can_handle, static_cast<uint32_t>(config.can_id),
-                static_cast<uint32_t>(config.master_id)),
-      m_config(config) {
-    m_tx_header.Identifier = txStdId() & 0x7FFU;
-    m_tx_header.IdType = FDCAN_STANDARD_ID;
-    m_tx_header.TxFrameType = FDCAN_DATA_FRAME;
-    m_tx_header.DataLength = FDCAN_DLC_BYTES_8;
-    m_tx_header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-    m_tx_header.BitRateSwitch = config.classic_can ? FDCAN_BRS_OFF : FDCAN_BRS_ON;
-    m_tx_header.FDFormat = config.classic_can ? FDCAN_CLASSIC_CAN : FDCAN_FD_CAN;
-    m_tx_header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-    m_tx_header.MessageMarker = 0U;
-}
-
-bool DmMotor::sendFdFrame(const uint8_t *data) const {
-    if (canHandle() == nullptr || data == nullptr) {
-        return false;
-    }
-    if (HAL_FDCAN_AddMessageToTxFifoQ(
-            canHandle(), &m_tx_header, const_cast<uint8_t *>(data)) != HAL_OK)
-    {
-        MotorBase::noteCanTxResult(canHandle(), false);
-        MotorBase::logCanTxFailure(canHandle(), txStdId());
-        return false;
-    }
-    MotorBase::noteCanTxResult(canHandle(), true);
-    return true;
-}
+    : MotorBase(can_handle, config.can_id, config.master_id) {}
 
 bool DmMotor::enable() {
-    const bool ok = sendFdFrame(kEnableFrameData.data());
+    const bool ok = sendStdFrame(txStdId(), kEnableFrameData.data(), kEnableFrameData.size());
     if (ok) {
         setStatus(static_cast<uint16_t>(DmStatus::Enabled));
     }
@@ -76,7 +47,7 @@ bool DmMotor::enable() {
 }
 
 bool DmMotor::disable() {
-    const bool ok = sendFdFrame(kDisableFrameData.data());
+    const bool ok = sendStdFrame(txStdId(), kDisableFrameData.data(), kDisableFrameData.size());
     if (ok) {
         setStatus(static_cast<uint16_t>(DmStatus::Disabled));
     }
@@ -85,12 +56,12 @@ bool DmMotor::disable() {
 
 bool DmMotor::setZeroPoint() const
 {
-    return sendFdFrame(kZeroFrameData.data());
+    return sendStdFrame(txStdId(), kZeroFrameData.data(), kZeroFrameData.size());
 }
 
 bool DmMotor::clearError() const
 {
-    return sendFdFrame(kClearErrorFrameData.data());
+    return sendStdFrame(txStdId(), kClearErrorFrameData.data(), kClearErrorFrameData.size());
 }
 
 ITCM_FUNC bool DmMotor::sendMitFrame(const float p_des, const float v_des,
@@ -118,7 +89,7 @@ ITCM_FUNC bool DmMotor::sendMitFrame(const float p_des, const float v_des,
     data[6] = static_cast<uint8_t>(((kd_val & 0x0F) << 4) | (t_val >> 8));
     data[7] = static_cast<uint8_t>(t_val & 0xFF);
 
-    return sendFdFrame(data);
+    return sendStdFrame(txStdId(), data, sizeof(data));
 }
 
 ITCM_FUNC bool DmMotor::sendPosVelFrame(const float p_des, const float v_des) const
@@ -173,6 +144,7 @@ bool DmMotor::setSpeedRadPerSec(const float speed_rad_s) {
 }
 
 ITCM_FUNC void DmMotor::onCanRx(const uint8_t* data, uint32_t len) {
+    if (data == nullptr || len < 8U) return;
 
     const auto pos_raw = static_cast<uint16_t>((data[1] << 8) | data[2]);
     const auto vel_raw = static_cast<uint16_t>((data[3] << 4) | (data[4] >> 4));
@@ -190,65 +162,19 @@ ITCM_FUNC void DmMotor::onCanRx(const uint8_t* data, uint32_t len) {
     setStatus(st);
 }
 
-bool DmMotor::upgradeBaudrate(FDCAN_HandleTypeDef *hfdcan) {
-    if (hfdcan == nullptr) return false;
-
-    HAL_FDCAN_Stop(hfdcan);
-    HAL_FDCAN_DeInit(hfdcan);
-
-    hfdcan->Init.FrameFormat = FDCAN_FRAME_CLASSIC;
-    hfdcan->Init.NominalPrescaler = 1;
-    hfdcan->Init.NominalSyncJumpWidth = 20;
-    hfdcan->Init.NominalTimeSeg1 = 59;
-    hfdcan->Init.NominalTimeSeg2 = 20;
-    if (HAL_FDCAN_Init(hfdcan) != HAL_OK) return false;
-    if (HAL_FDCAN_Start(hfdcan) != HAL_OK) return false;
-
-    FDCAN_TxHeaderTypeDef tx_header{};
-    tx_header.Identifier = 0x7FF;
-    tx_header.IdType = FDCAN_STANDARD_ID;
-    tx_header.TxFrameType = FDCAN_DATA_FRAME;
-    tx_header.DataLength = FDCAN_DLC_BYTES_8;
-    tx_header.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
-    tx_header.BitRateSwitch = FDCAN_BRS_ON;
-    tx_header.FDFormat = FDCAN_FD_CAN;
-    tx_header.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
-    tx_header.MessageMarker = 0;
-
-    for (uint8_t id = 1; id <= 7; ++id) {
-        uint8_t cmd[8]{};
-        cmd[0] = id;
-        cmd[1] = 0x00;
-        cmd[2] = 0x55;
-        cmd[3] = 0x23;
-        cmd[4] = 0x09;
-        HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &tx_header, cmd);
-        HAL_Delay(2);
-
-        uint8_t save[8]{};
-        save[0] = id;
-        save[1] = 0x00;
-        save[2] = 0xAA;
-        HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &tx_header, save);
-        HAL_Delay(2);
+const char* DmMotor::statusStr() const {
+    switch (static_cast<DmStatus>(status())) {
+    case DmStatus::Disabled:     return "Disabled";
+    case DmStatus::Enabled:      return "Enabled";
+    case DmStatus::OverVoltage:  return "Over Voltage";
+    case DmStatus::UnderVoltage: return "Under Voltage";
+    case DmStatus::OverCurrent:  return "Over Current";
+    case DmStatus::MosOverTemp:  return "MOS Over Temp";
+    case DmStatus::CoilOverTemp: return "Coil Over Temp";
+    case DmStatus::CommLost:     return "Comm Lost";
+    case DmStatus::Overload:     return "Overload";
+    default:                     return "Unknown";
     }
-
-    HAL_Delay(60);
-
-    HAL_FDCAN_Stop(hfdcan);
-    HAL_FDCAN_DeInit(hfdcan);
-
-    hfdcan->Init.FrameFormat = FDCAN_FRAME_FD_BRS;
-    hfdcan->Init.NominalPrescaler = 5;
-    hfdcan->Init.NominalSyncJumpWidth = 4;
-    hfdcan->Init.NominalTimeSeg1 = 14;
-    hfdcan->Init.NominalTimeSeg2 = 5;
-    hfdcan->Init.DataPrescaler = 1;
-    hfdcan->Init.DataSyncJumpWidth = 4;
-    hfdcan->Init.DataTimeSeg1 = 15;
-    hfdcan->Init.DataTimeSeg2 = 4;
-
-    return HAL_FDCAN_Init(hfdcan) == HAL_OK;
 }
 
 void DmMotor::setModel(const float p_min, const float p_max,

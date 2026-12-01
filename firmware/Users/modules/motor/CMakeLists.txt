@@ -1,11 +1,3 @@
-add_library(willow_motor
-        motor_base.cpp
-        dm_motor.cpp
-)
-
-target_include_directories(willow_motor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(willow_motor PUBLIC stm32cubemx utility)
-
-if(FLORID_ENABLE_H7_STATE_DIAG)
-    target_compile_definitions(willow_motor PUBLIC FLORID_ENABLE_H7_STATE_DIAG=1)
-endif()
+add_library(zenith_motor motor_base.cpp dm_motor.cpp dji_m3508.cpp)
+target_include_directories(zenith_motor PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(zenith_motor PUBLIC stm32cubemx utility logging onepid)
