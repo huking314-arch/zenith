@@ -16,8 +16,14 @@ extern "C" void StartArmTask(void*)
         osThreadExit();
     }
 
+    // Six joints: 6 TX + 6 RX = 12 frames/cycle. At 250 Hz that's 3000 frames/s
+    // (~35-40% load on 1 Mbps Classic CAN); at 1 kHz it exceeds bus capacity.
+    constexpr uint32_t kControlPeriodMs = 4;
+    uint32_t next_tick = osKernelGetTickCount();
     for (;;)
     {
+        // Future control: read state::get<CustomControllerState>(), interpolate
+        // targets with Hermite, and apply gravity compensation here.
         const auto fb = joint.feedback();
         ArmState snapshot{};
         snapshot.position_rad[0] = fb.position_rad;
@@ -26,6 +32,7 @@ extern "C" void StartArmTask(void*)
         snapshot.online_mask = joint.isOnline() ? 1U : 0U;
         snapshot.timestamp_ms = HAL_GetTick();
         state::write(snapshot);
-        osDelay(1);
+        next_tick += kControlPeriodMs;
+        osDelayUntil(next_tick);
     }
 }

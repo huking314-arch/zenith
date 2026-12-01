@@ -115,6 +115,13 @@ const osThreadAttr_t chassisTask_attributes = {
   .stack_size = 1024 * 4,
   .priority = (osPriority_t) osPriorityHigh,
 };
+/* Definitions for remoteTask */
+osThreadId_t remoteTaskHandle;
+const osThreadAttr_t remoteTask_attributes = {
+  .name = "remoteTask",
+  .stack_size = 512 * 4,
+  .priority = (osPriority_t) osPriorityAboveNormal,
+};
 /* Definitions for buzzerQueue */
 osMessageQueueId_t buzzerQueueHandle;
 const osMessageQueueAttr_t buzzerQueue_attributes = {
@@ -140,6 +147,7 @@ void StartHeaterTask(void *argument);
 void StartVofaTask(void *argument);
 void StartArmTask(void *argument);
 void StartChassisTask(void *argument);
+void StartRemoteTask(void *argument);
 
 extern void MX_USB_DEVICE_Init(void);
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
@@ -223,6 +231,9 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of chassisTask */
   chassisTaskHandle = osThreadNew(StartChassisTask, NULL, &chassisTask_attributes);
+
+  /* creation of remoteTask */
+  remoteTaskHandle = osThreadNew(StartRemoteTask, NULL, &remoteTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -404,6 +415,24 @@ __weak void StartChassisTask(void *argument)
     osDelay(1);
   }
   /* USER CODE END StartChassisTask */
+}
+
+/* USER CODE BEGIN Header_StartRemoteTask */
+/**
+* @brief Function implementing the remoteTask thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartRemoteTask */
+__weak void StartRemoteTask(void *argument)
+{
+  /* USER CODE BEGIN StartRemoteTask */
+  /* Infinite loop */
+  for(;;)
+  {
+    osDelay(1);
+  }
+  /* USER CODE END StartRemoteTask */
 }
 
 /* Private application code --------------------------------------------------*/

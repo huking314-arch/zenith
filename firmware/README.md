@@ -1,6 +1,6 @@
 # Zenith 下位机固件 · DM-MC02
 
-这份基线运行在达妙 DM-MC02（STM32H723VGT6）上。底盘组从 [chassis_task.cpp](Users/tasks/chassis/chassis_task.cpp) 接手四个麦轮，机械臂组从 [arm_task.cpp](Users/tasks/arm/arm_task.cpp) 接手关节反馈。上电后即可通过 UART10 检查传感器与总线：底盘只发零电流组帧，机械臂不发使能或运动帧。
+这份基线运行在达妙 DM-MC02（STM32H723VGT6）上。底盘组从 [chassis_task.cpp](Users/tasks/chassis/chassis_task.cpp) 接手四个麦轮，机械臂组从 [arm_task.cpp](Users/tasks/arm/arm_task.cpp) 接手关节反馈。上电后即可通过 USART10 检查传感器与总线：底盘只发零电流组帧，机械臂不发使能或运动帧。
 
 > **供电红线：底盘和机械臂的主供电严禁走板载可控电源口。** DM-MC02 的 PMOS 输出限流：两路 24 V **每路 5 A**，一路 5 V **2 A**。电机和电调应使用独立、容量合适的动力供电。三路使能引脚在 GPIO 初始化时均置低，`power` 模块默认全关，不上电自启；Shell 只允许查询使能状态。
 
@@ -16,9 +16,11 @@
 | SPI6 | PA7 MOSI、PC12 SCK | WS2812 灯带数据从 MOSI 输出 |
 | TIM12_CH2 | PB15 | 蜂鸣器 PWM |
 | OCTOSPI1 | PB2 CLK、PE11 NCS；PD11 / PB0 / PA3 / PA1 分别为 IO0–IO3 | W25Q64 外部 Flash，含 FlashDB 分区 |
-| UART10 | PE2 RX / PE3 TX；115200、8N1 | 日志与 WindShell 共用；接串口适配器时 TX、RX 交叉并共地 |
+| USART10（P15，4P） | PE2 RX / PE3 TX；115200 bps，8N1 | 日志与 WindShell 共用；接串口适配器时 TX、RX 交叉并共地 |
+| UART7（P13，4P） | PE7 RX / PE8 TX；921600 bps，8N1；环形 RX DMA | VT03/VT13 图传链路，接收遥控数据和自定义控制器 `0x0302` 报文。**Pin 1 为可控 5 V，勿从外部倒灌。** |
+| USART1（P10，3P） | PA9 TX / PA10 RX；115200 bps，8N1；环形 RX DMA | 预留裁判系统常规链路 |
 | USB_OTG_HS | PA11 DM / PA12 DP | USB CDC；不是 Shell 入口，默认不推送 VOFA 数据 |
-| TIM7 | 内部定时器，无外部引脚 | 已预留向 armTask 发节拍通知的中断回调；骨架用 `osDelay(1)`，未启动 TIM7 中断 |
+| TIM7 | 内部定时器，无外部引脚 | 已预留向 armTask 发节拍通知的中断回调；armTask 用 `osDelayUntil` 每 4 ms 唤醒，未启动 TIM7 中断 |
 | 可控电源 | PC13：PWR_24V_2_EN；PC14：PWR_24V_1_EN；PC15：PWR_5V_EN | 高电平使能；注意 PC13 对应 **第 2 路** 24 V |
 
 ## 从任务入口找到驱动
@@ -27,8 +29,8 @@
 firmware/
 ├─ Core/           CubeMX 外设初始化、中断、FreeRTOS 任务与队列入口
 └─ Users/
-   ├─ tasks/       arm、chassis、ins、heater、led、buzzer、shell、vofa
-   ├─ modules/     电机、可控电源、BMI088、Flash、日志及指示器件的板级接口
+   ├─ tasks/       arm、chassis、remote、ins、heater、led、buzzer、shell、vofa
+   ├─ modules/     remote 图传接收、电机、可控电源、BMI088、Flash、日志及指示器件的板级接口
    ├─ state/       任务发布快照，其他任务按类型读取
    ├─ cmd/         跨任务命令与 CMSIS 消息队列映射
    ├─ algo/        Mahony 姿态解算、三阶线性扩张状态观测器、摩擦补偿
@@ -44,7 +46,7 @@ CubeMX 在 `Core/Src/freertos.c` 建立线程；链接时用任务库里的同�
 | frozen | 编译期固定容器和查找表，供需要静态映射的模块使用。 |
 | gcem | 编译期数学函数，供观测器和摩擦补偿等算法使用。 |
 | onepid | 可组合的 PID 控制器；供 C620 速度环和 IMU 温控使用。 |
-| RPL | 协议包定义与序列化、反序列化，含 RoboMaster 报文；保留供通信扩展。 |
+| RPL | 协议包定义与序列化、反序列化，提供 remote 骨架所用的 VT03 和 RoboMaster 报文类型。 |
 | ruckig | 带速度、加速度、加加速度约束的在线轨迹生成；机械臂组可接入，骨架未规划运动。 |
 | windshell | 无动态分配的串口行编辑、类型化命令分发以及 DMA 环形缓冲区。 |
 
@@ -55,13 +57,20 @@ CubeMX 在 `Core/Src/freertos.c` 建立线程；链接时用任务库里的同�
 1. **先构造这条总线上的所有电机，再调用一次** `motor::MotorBase::initBus(&hfdcanX)`。构造函数按接收 ID 注册；驱动以最小、最大注册 ID 配置硬件范围过滤器，再在中断里分发。每条总线的接收 ID 必须唯一。混挂时应由一个初始化入口负责整条总线，不要让两个任务分别抢先启动。
 2. **底盘：按 ESC ID 1–4 对应数组下标 0–3。** 默认 P19 减速比为 3591/187。驱动在接收中断里自动解析 1 kHz 反馈；`feedback()` 给出输出轴位置（rad）、转速（rad/s）和电流（A），`extendedFeedback()` 给出转子多圈计数、温度及 C620 2025.11 版错误码。首次接线先核实轮位和正方向，再写麦轮逆解。
 3. **每个底盘周期只在末尾发一次。** 基线不使能车轮；每个 1 ms 周期采样、写零电流、发布 `ChassisState`，然后调用一次 `DjiM3508Motor::flushBus(&hfdcan2)`。后续控制器可在明确使能后，将逆解轮速送入 `setSpeedRadPerSec`，再调用 `updateVelocityControl(0.001f)`；电流模式则直接用 `setCurrentA`。这两条路径都只更新各自的原子电流槽，不单独发帧。`flushBus` 每个已注册组发一帧：`0x200` 管 ID 1–4，`0x1FF` 管 ID 5–8。
-4. **机械臂：先接一个关节验证反馈。** 示例在 FDCAN1 注册 `can_id = 0x01`、`master_id = 0x11` 的 `DmMotor`，只读取并发布到 `ArmState` 的关节 0。扩展到其他关节时，在启动总线之前注册各自的 ID。
+4. **机械臂：先接一个关节验证反馈。** 示例在 FDCAN1 注册 `can_id = 0x01`、`master_id = 0x11` 的 `DmMotor`，只读取并发布到 `ArmState` 的关节 0。扩展到其他关节时，在启动总线之前注册各自的 ID。六轴共用 1 Mbps Classic CAN 时，每周期 6 帧发送、6 帧反馈；按 **250 Hz（4 ms）** 运行是 3000 帧/秒，约占总线带宽的 35%–40%。若提高到 1 kHz，所需带宽会超过 1 Mbps。
 
 [状态定义](Users/state/state.hpp)是任务之间的接口。每种状态由一个任务用 `state::write(snapshot)` 发布，读端用 `state::get<ChassisState>()` 等接口取副本；`state::manipulate<T>(...)` 可用于单写者的局部更新。底盘和机械臂快照中的 `timestamp_ms` 是**发布时间**；判断是否收到近期反馈要看 `online_mask` 的对应位，不能把初始零值当成实测零位。
 
+### 图传接收：底盘组解包，机械臂组解释关节目标
+
+`remoteTask` 每 2 ms（500 Hz）从 UART7 的 512 字节环形 RX DMA 缓冲区取出新字节。[接收模块](Users/modules/remote/vt_remote.cpp)已完成 DMA 初始化和跨环尾数据拼接；目前只发布初始零值，两种快照均保持离线。
+
+- **底盘组**负责 [`Users/modules/remote/`](Users/modules/remote/) 的 TODO：用 RPL 跨批次解析报文，将摇杆和拨轮归一化并应用死区，把开关、按键和键鼠输入映射到 `RemoteState`；将 `0x0302` 的 30 字节原样复制到 `CustomControllerState::payload`。两种快照都由 `remoteTask` 单独写入：只有对应的有效帧才更新 `last_rx_ms`、递增 `rx_count` 并置 `online`。每路独立判断 500 ms 超时，清零并发布离线快照。
+- **读端**先检查快照的 `online` 再使用输入。底盘任务用 `state::get<RemoteState>()` 取遥控输入；机械臂组用 `state::get<CustomControllerState>()` 取原始载荷，自行解出六轴目标，在 4 ms 循环内接入 Hermite 插值和重力补偿。当前机械臂任务仍只发布反馈。
+
 ## 上板首检：先查状态，再做写入测试
 
-保持动力电源断开，打开 UART10 串口终端，关闭本地回显。看到 `windshell> ` 后逐条输入命令，等提示符返回再发下一条。
+保持动力电源断开，打开 USART10 串口终端，关闭本地回显。看到 `windshell> ` 后逐条输入命令，等提示符返回再发下一条。
 
 | 输入示例 | 看什么 |
 | --- | --- |
@@ -97,7 +106,7 @@ openocd -f daplink.cfg -c "program build/Debug/zenith_firmware.elf verify reset 
 
 1. 从 [zenith_firmware.ioc](zenith_firmware.ioc) 修改配置，生成后检查差异。三路 FDCAN 共享 Message RAM，起始偏移按 **32 位字**计，分别是 **0 / 800 / 1600**；调整过滤器、FIFO 深度时，各路占用范围不可重叠。位时序以生成的 `fdcan.c` 为准：100 MHz ÷ 5 ÷ (1 + 15 + 4) = 1 Mbps。
 2. 执行 `python3 fix_linker_memory.py`，确认 `USB_DEVICE/App/usbd_cdc_if.c` 的 `UserRxBufferHS` 和 `UserTxBufferHS` 均放在 `.RAM_D2` 且 32 字节对齐。脚本只修这两个缓冲区，不修链接脚本。
-3. **保留自定义 [STM32H723XG_FLASH.ld](STM32H723XG_FLASH.ld)，不要覆盖为 CubeMX 默认脚本。** 同时保留启动汇编中将 `.itcm_text` 从 Flash 拷贝到 ITCM 的逻辑。检查 GPIO 初始电平、UART10 环形 RX DMA、任务入口名和队列元素类型（`BuzzerCmd`、`ModeRequest`），再重新构建 Debug 与 Release。
+3. **保留自定义 [STM32H723XG_FLASH.ld](STM32H723XG_FLASH.ld)，不要覆盖为 CubeMX 默认脚本。** 同时保留启动汇编中将 `.itcm_text` 从 Flash 拷贝到 ITCM 的逻辑。检查 GPIO 初始电平、三路串口的波特率与环形 RX DMA、任务入口名和队列元素类型（`BuzzerCmd`、`ModeRequest`），再重新构建 Debug 与 Release。
 
 ## 两组如何并行开发
 

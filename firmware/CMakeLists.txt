@@ -25,12 +25,13 @@ add_subdirectory(Users)
 
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 target_link_libraries(${CMAKE_PROJECT_NAME}
-        stm32cubemx zenith_state zenith_cmd zenith_power zenith_motor flashdb logging
+        stm32cubemx zenith_state zenith_cmd zenith_power zenith_motor zenith_remote flashdb logging
 
         # Pull in the strong task entry points that replace CubeMX's weak stubs.
         -Wl,--whole-archive
         zenith_arm_task
         zenith_chassis_task
+        zenith_remote_task
         zenith_buzzer_task
         zenith_led_task
         zenith_ins_task

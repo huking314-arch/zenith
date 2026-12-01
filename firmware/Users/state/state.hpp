@@ -4,6 +4,7 @@
 #include "SeqBuf.hpp"
 #include <array>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 namespace state
@@ -79,5 +80,28 @@ struct ArmState
     uint8_t online_mask;
     uint32_t timestamp_ms;
 };
+
+struct RemoteState
+{
+    float lx, ly, rx, ry, wheel; // Normalized to [-1, 1] after deadband.
+    uint8_t switch_state; // 0, 1 or 2.
+    uint8_t pause_btn, custom_left, custom_right, trigger;
+    int16_t mouse_x, mouse_y, mouse_z;
+    uint8_t mouse_left, mouse_right, mouse_middle;
+    uint16_t key_mask;
+    bool online;
+    uint32_t last_rx_ms;
+    uint32_t rx_count;
+};
+static_assert(std::is_trivially_copyable_v<RemoteState>);
+
+struct CustomControllerState
+{
+    std::array<uint8_t, 30> payload; // Raw 0x0302 data; the arm task decodes joint targets.
+    bool online;
+    uint32_t last_rx_ms;
+    uint32_t rx_count;
+};
+static_assert(std::is_trivially_copyable_v<CustomControllerState>);
 
 #endif //ZENITH_STATE_HPP

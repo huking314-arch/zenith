@@ -1,0 +1,3 @@
+add_library(zenith_remote_task remote_task.cpp)
+target_include_directories(zenith_remote_task PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(zenith_remote_task PRIVATE stm32cubemx zenith_remote logging)
