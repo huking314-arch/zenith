@@ -65,10 +65,24 @@ struct ImuState
 struct ChassisState
 {
     std::array<float, 4> speed_rad_s;
+    // Commanded speed for the wheel currently driven by the shell, 0 otherwise.
+    std::array<float, 4> target_speed_rad_s;
     std::array<float, 4> current_a;
+    // Output-shaft angle in radians, relative to the last resetZero() call.
+    std::array<float, 4> position_rad;
+    std::array<uint8_t, 4> temperature_c;
     std::array<uint8_t, 4> error_code;
     uint8_t online_mask;
     uint32_t timestamp_ms; // Publication time, not the last feedback time.
+
+    // Fault monitoring (C6). fault_flags is a bit mask of what is wrong right
+    // now, fault_wheels marks which ESC IDs are involved, and fault_active says
+    // the task is in FAULT_SAFE (all four wheels forced to zero output).
+    uint8_t fault_flags;
+    uint8_t fault_wheels;
+    bool fault_active;
+    // Milliseconds the wheels have been continuously healthy; 0 while faulty.
+    uint32_t fault_healthy_ms;
 };
 
 // The skeleton populates joint 0 only; check the online bit before using a joint.
@@ -103,5 +117,44 @@ struct CustomControllerState
     uint32_t rx_count;
 };
 static_assert(std::is_trivially_copyable_v<CustomControllerState>);
+
+// Board LED target. The shell only publishes the requested colour here; the led
+// task owns SPI6 and is the single writer of the WS2812 hardware.
+struct LedState
+{
+    bool manual;   // true = hold rgb, false = automatic blinking pattern
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+};
+static_assert(std::is_trivially_copyable_v<LedState>);
+
+// Effective motor control configuration, published every cycle by the chassis
+// task. The command *requests* travel through chassis_cmd (they need hold,
+// expiry and latch semantics that a snapshot cannot express); this struct is the
+// read-only mirror the shell and any other observer look at.
+struct ChassisCommandState
+{
+    uint8_t mode;      // 0 idle, 1 current, 2 speed, 4 twist
+    uint8_t wheel;     // 0..3, the wheel currently driven (meaningful when mode != 0)
+    uint8_t loop_mode; // 0 speed only, 2 speed->current
+    bool estop;        // emergency stop latched
+    float target;      // command value in the units implied by mode
+    std::array<float, 4> speed_kp;
+    std::array<float, 4> speed_ki;
+    std::array<float, 4> speed_kd;
+    std::array<float, 4> speed_integral_limit;
+    std::array<float, 4> speed_max_output;
+    uint32_t timestamp_ms;
+
+    // Yaw 航向补偿（C4）：任务每周期回写，Shell 的 "yaw" 命令靠这些值做对比。
+    bool yaw_enabled;     // 补偿是否开启
+    bool yaw_holding;     // 当前是否处于航向保持（未主动自转）
+    float yaw_target;     // 锁定的目标航向 (rad, -pi..pi)
+    float yaw_current;    // 当前航向 (rad)
+    float yaw_error;      // wrap_to_pi(target - current) (rad)
+    float yaw_comp;       // 本周期叠加的补偿角速度 (rad/s)
+};
+static_assert(std::is_trivially_copyable_v<ChassisCommandState>);
 
 #endif //ZENITH_STATE_HPP

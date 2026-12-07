@@ -11,9 +11,14 @@ enum class C620Error : uint8_t {
     OverTemp180 = 5, CalibFail = 7, OverHeat125 = 8,
 };
 
+enum class LoopMode : uint8_t {
+    speed_only = 0,
+    speed_current = 2,// speed PID -> current PID (closes on C620 ammeter) -> command
+};
+
 struct DjiM3508Config {
-    uint8_t esc_id{1}; // 1..8; feedback ID is 0x200 + esc_id.
-    float gear_ratio{3591.0f / 187.0f}; // P19 gearbox; use 1 for a bare rotor.
+    uint8_t esc_id{1};
+    float gear_ratio{3591.0f / 187.0f};
     float torque_constant_nm_per_a{0.3f};
     one::pid::PidParams<float> vel_pid{
         .Kp = 0.5f, .Ki = 0.0f, .Kd = 0.0f, .MaxOutput = 10.0f,
@@ -21,12 +26,11 @@ struct DjiM3508Config {
     };
 };
 
-// Kept trivial for SeqBuf, which value-initializes all fields to zero.
 struct DjiM3508ExtendedFeedback {
-    int64_t total_ticks; // Unwrapped rotor angle, 8192 ticks/revolution.
+    int64_t total_ticks;
     uint16_t raw_angle;
     int16_t rotor_rpm;
-    int16_t raw_current; // -16384..16384 corresponds to -20..20 A.
+    int16_t raw_current;
     uint8_t temperature_c;
     C620Error error;
 };
@@ -39,19 +43,31 @@ public:
     void onCanRx(const uint8_t* data, uint32_t len) override;
     [[nodiscard]] DjiM3508ExtendedFeedback extendedFeedback();
     [[nodiscard]] const char* statusStr() const override;
-    // Rebase output position at the latest sample (or the first, if not yet received).
-    // Extended feedback always retains the unshifted rotor ticks.
     void resetZero(float position_rad = 0.0f);
 
     bool enable() override;
-    // Stage zero immediately; flush before tearing down a running group.
     bool disable() override;
     [[nodiscard]] bool isEnabled() const;
-    // Stage this ESC's current only. Flush once after updating all ESCs for a cycle.
     void setCurrentRaw(int16_t raw);
     void setCurrentA(float amps);
     bool setSpeedRadPerSec(float speed_rad_s) override;
     void updateVelocityControl(float dt_s);
+
+    void setVelocityGains(float kp, float ki, float kd);
+
+    void setVelocityLimits(float integral_limit, float max_output);
+    [[nodiscard]] float velocityKp() const { return m_velocity_pid.Kp; }
+    [[nodiscard]] float velocityKi() const { return m_velocity_pid.Ki; }
+    [[nodiscard]] float velocityKd() const { return m_velocity_pid.Kd; }
+    [[nodiscard]] float velocityIntegralLimit() const { return m_velocity_pid.IntegralLimitVal; }
+    [[nodiscard]] float velocityMaxOutput() const { return m_velocity_pid.MaxOutputVal; }
+
+    void setLoopMode(LoopMode mode);
+    [[nodiscard]] LoopMode loopMode() const { return m_loop_mode; }
+
+    void setCurrentGains(float kp, float ki, float kd);
+
+    void updateControl(float dt_s);
 
     static bool flushGroup(FDCAN_HandleTypeDef* handle, uint32_t tx_std_id);
     static bool flushBus(FDCAN_HandleTypeDef* handle);
@@ -70,6 +86,8 @@ private:
     const float m_gear_ratio;
     const float m_torque_constant;
     VelocityPid m_velocity_pid;
+    VelocityPid m_current_pid;
+    LoopMode m_loop_mode{LoopMode::speed_only};
     std::atomic<bool> m_enabled{false};
     std::atomic<float> m_target_speed_rad_s{0.0f};
 
@@ -83,4 +101,4 @@ private:
     void trackAngle(uint16_t raw_angle);
 };
 
-} // namespace motor
+}

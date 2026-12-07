@@ -1,3 +1,3 @@
-add_library(zenith_led_task led_task.cpp)
+﻿add_library(zenith_led_task led_task.cpp)
 target_include_directories(zenith_led_task PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(zenith_led_task PUBLIC stm32cubemx zenith_ws2812)
+target_link_libraries(zenith_led_task PUBLIC stm32cubemx zenith_ws2812 zenith_state)

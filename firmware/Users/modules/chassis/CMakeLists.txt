@@ -1,0 +1,3 @@
+﻿add_library(zenith_chassis_cmd chassis_cmd.cpp)
+target_include_directories(zenith_chassis_cmd PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(zenith_chassis_cmd PUBLIC stm32cubemx)

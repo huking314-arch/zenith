@@ -22,7 +22,7 @@ bool validConfig(const DjiM3508Config& config) {
     return config.esc_id >= 1 && config.esc_id <= 8 &&
            std::isfinite(config.gear_ratio) && config.gear_ratio > 0.0f;
 }
-} // namespace
+}
 
 DjiM3508Motor::Group* DjiM3508Motor::groupFor(FDCAN_HandleTypeDef* handle, uint32_t id) {
     static constinit Group groups[detail::bus_count][2]{};
@@ -37,7 +37,9 @@ DjiM3508Motor::DjiM3508Motor(FDCAN_HandleTypeDef* handle, const DjiM3508Config& 
                 config.esc_id <= 4 ? low_group_id : high_group_id, 0x200U + config.esc_id),
       m_group(groupFor(canHandle(), txStdId())), m_slot((config.esc_id - 1U) & 3U),
       m_gear_ratio(config.gear_ratio), m_torque_constant(config.torque_constant_nm_per_a),
-      m_velocity_pid(config.vel_pid) {
+      m_velocity_pid(config.vel_pid),
+      m_current_pid({.Kp = 0.5f, .Ki = 0.0f, .Kd = 0.0f, .MaxOutput = 10.0f,
+                     .Deadband = 0.0f, .IntegralLimit = 5.0f}) {
     if (m_group) m_group->registered.fetch_or(1U << m_slot);
 }
 
@@ -112,6 +114,8 @@ bool DjiM3508Motor::disable() {
     detail::IrqGuard guard;
     m_enabled.store(false);
     if (m_group) m_group->slots[m_slot].store(0);
+    m_velocity_pid.reset();
+    m_current_pid.reset();
     return m_group != nullptr;
 }
 
@@ -144,6 +148,64 @@ void DjiM3508Motor::updateVelocityControl(float dt_s) {
     setCurrentA(m_velocity_pid.compute<false>(m_target_speed_rad_s.load(), feedback().speed_rad_s, dt_s));
 }
 
+void DjiM3508Motor::setVelocityGains(float kp, float ki, float kd) {
+    if (!std::isfinite(kp) || !std::isfinite(ki) || !std::isfinite(kd)) return;
+    detail::IrqGuard guard;
+    m_velocity_pid.Kp = std::clamp(kp, 0.0f, 100.0f);
+    m_velocity_pid.Ki = std::clamp(ki, 0.0f, 100.0f);
+    m_velocity_pid.Kd = std::clamp(kd, 0.0f, 100.0f);
+    m_velocity_pid.reset();
+}
+
+void DjiM3508Motor::setVelocityLimits(float integral_limit, float max_output) {
+    if (!std::isfinite(integral_limit) || !std::isfinite(max_output)) return;
+    detail::IrqGuard guard;
+    m_velocity_pid.IntegralLimitVal = std::clamp(integral_limit, 0.0f, 100.0f);
+    m_velocity_pid.MaxOutputVal = std::clamp(max_output, 0.0f, 20.0f);
+    m_velocity_pid.reset();
+}
+
+void DjiM3508Motor::setCurrentGains(float kp, float ki, float kd) {
+    if (!std::isfinite(kp) || !std::isfinite(ki) || !std::isfinite(kd)) return;
+    detail::IrqGuard guard;
+    m_current_pid.Kp = std::clamp(kp, 0.0f, 100.0f);
+    m_current_pid.Ki = std::clamp(ki, 0.0f, 100.0f);
+    m_current_pid.Kd = std::clamp(kd, 0.0f, 100.0f);
+    m_current_pid.reset();
+}
+
+void DjiM3508Motor::setLoopMode(LoopMode mode) {
+    detail::IrqGuard guard;
+    if (mode == m_loop_mode) return;
+    m_loop_mode = mode;
+    m_velocity_pid.reset();
+    m_current_pid.reset();
+}
+
+void DjiM3508Motor::updateControl(float dt_s) {
+    if (!isEnabled() || !(dt_s > 0.0f) || !std::isfinite(dt_s)) {
+        setCurrentRaw(0);
+        m_velocity_pid.reset();
+        m_current_pid.reset();
+        return;
+    }
+
+    const auto fb = feedback();
+    float command_a = 0.0f;
+    switch (m_loop_mode) {
+    case LoopMode::speed_current: {
+        const float current_target =
+            m_velocity_pid.compute<false>(m_target_speed_rad_s.load(), fb.speed_rad_s, dt_s);
+        command_a = m_current_pid.compute<false>(current_target, fb.current_a, dt_s);
+        break;
+    }
+    default:
+        command_a = m_velocity_pid.compute<false>(m_target_speed_rad_s.load(), fb.speed_rad_s, dt_s);
+        break;
+    }
+    setCurrentA(command_a);
+}
+
 bool DjiM3508Motor::flushGroup(FDCAN_HandleTypeDef* handle, uint32_t tx_std_id) {
     auto* group = groupFor(handle, tx_std_id);
     if (!group) return false;
@@ -165,4 +227,4 @@ bool DjiM3508Motor::flushBus(FDCAN_HandleTypeDef* handle) {
     return ok;
 }
 
-} // namespace motor
+}

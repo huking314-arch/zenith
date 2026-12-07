@@ -1,3 +1,4 @@
+﻿#include "logging.h"
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
@@ -84,7 +85,7 @@ const osThreadAttr_t shellTask_attributes = {
 osThreadId_t buzzerTaskHandle;
 const osThreadAttr_t buzzerTask_attributes = {
   .name = "buzzerTask",
-  .stack_size = 128 * 4,
+  .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityLow,
 };
 /* Definitions for heaterTask */
@@ -119,7 +120,7 @@ const osThreadAttr_t chassisTask_attributes = {
 osThreadId_t remoteTaskHandle;
 const osThreadAttr_t remoteTask_attributes = {
   .name = "remoteTask",
-  .stack_size = 512 * 4,
+  .stack_size = 3072 * 4,
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
 /* Definitions for buzzerQueue */
@@ -234,6 +235,16 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of remoteTask */
   remoteTaskHandle = osThreadNew(StartRemoteTask, NULL, &remoteTask_attributes);
+
+  /* 任务创建失败会被静默忽略（osThreadNew 返回 NULL），这里显式报出来。
+     之前 remoteTask 栈从 4 KB 提到 12 KB，堆若不够，后创建的任务就会悄悄消失，
+     表现为"队列满了但没人消费"。 */
+  if (buzzerTaskHandle == NULL)
+    log_err("[freertos] buzzerTask creation FAILED (heap exhausted?)");
+  if (remoteTaskHandle == NULL)
+    log_err("[freertos] remoteTask creation FAILED (heap exhausted?)");
+  if (chassisTaskHandle == NULL)
+    log_err("[freertos] chassisTask creation FAILED (heap exhausted?)");
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -440,3 +451,15 @@ __weak void StartRemoteTask(void *argument)
 
 /* USER CODE END Application */
 
+/* USER CODE BEGIN 4 */
+#include "logging.h"
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
+{
+    (void)xTask;
+    log_err("[FATAL] stack overflow in task '%s'", pcTaskName ? pcTaskName : "?");
+    for (;;)
+    {
+        /* 停在这里，方便调试器抓现场 */
+    }
+}
+/* USER CODE END 4 */

@@ -13,3 +13,6 @@ scripts/arm_design_study/results/
 firmware/build/
 firmware/.mxproject
 firmware/fix_linker_memory.log
+# CLion/CMake build trees if an IDE is pointed at a subdirectory by mistake
+cmake-build-*/
+firmware/out_vt_text.txt

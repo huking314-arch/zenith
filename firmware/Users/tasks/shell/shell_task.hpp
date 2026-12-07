@@ -11,4 +11,4 @@ void StartShellTask(void* argument);
 }
 #endif
 
-#endif //INC_4PI_SHELL_TASK_HPP
+#endif

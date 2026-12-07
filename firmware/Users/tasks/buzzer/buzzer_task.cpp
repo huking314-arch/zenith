@@ -1,4 +1,4 @@
-#include "buzzer_task.hpp"
+﻿#include "buzzer_task.hpp"
 #include "buzzer.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
@@ -48,7 +48,7 @@ extern "C" void StartBuzzerTask(void* argument)
 
         for (const auto& cmd : startup_cmds)
         {
-            cmd::push(cmd, 0, osWaitForever);
+            cmd::push(cmd, 0, 0); // 非阻塞：队列满就丢，绝不能在这里死等（会卡死自己的消费循环）
         }
     }
 

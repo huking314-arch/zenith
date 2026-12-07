@@ -1,4 +1,4 @@
-/* USER CODE BEGIN Header */
+﻿/* USER CODE BEGIN Header */
 /*
  * FreeRTOS Kernel V10.6.2
  * Portion Copyright (C) 2017 Amazon.com, Inc. or its affiliates.  All Rights Reserved.
@@ -79,6 +79,10 @@ extern unsigned long getRunTimeCounterValue(void);
 #define configHEAP_CLEAR_MEMORY_ON_FREE          0
 #define configUSE_TRACE_FACILITY                 1
 #define configUSE_16_BIT_TICKS                   0
+/* 栈溢出检测：2 = 既检查栈末尾填充字节，也在切换时检查栈指针。
+   配合 vApplicationStackOverflowHook 打印肇事任务名。 */
+#define configCHECK_FOR_STACK_OVERFLOW 2
+
 #define configUSE_MUTEXES                        1
 #define configQUEUE_REGISTRY_SIZE                8
 #define configUSE_RECURSIVE_MUTEXES              1

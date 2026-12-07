@@ -1,5 +1,7 @@
 # Zenith 下位机固件 · DM-MC02
 
+问题部分：26.12.04底盘部分在进行与图传遥控连接时出现了RPL解析栈溢出，初步解决方案是扩大RPL的的栈
+
 这份基线运行在达妙 DM-MC02（STM32H723VGT6）上。底盘组从 [chassis_task.cpp](Users/tasks/chassis/chassis_task.cpp) 接手四个麦轮，机械臂组从 [arm_task.cpp](Users/tasks/arm/arm_task.cpp) 接手关节反馈。上电后即可通过 USART10 检查传感器与总线：底盘只发零电流组帧，机械臂不发使能或运动帧。
 
 > **供电红线：底盘和机械臂的主供电严禁走板载可控电源口。** DM-MC02 的 PMOS 输出限流：两路 24 V **每路 5 A**，一路 5 V **2 A**。电机和电调应使用独立、容量合适的动力供电。三路使能引脚在 GPIO 初始化时均置低，`power` 模块默认全关，不上电自启；Shell 只允许查询使能状态。
