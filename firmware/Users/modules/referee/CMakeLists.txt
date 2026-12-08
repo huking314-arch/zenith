@@ -1,0 +1,3 @@
+﻿add_library(zenith_referee INTERFACE)
+target_include_directories(zenith_referee INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(zenith_referee INTERFACE stm32cubemx)
