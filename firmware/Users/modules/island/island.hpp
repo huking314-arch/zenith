@@ -24,12 +24,12 @@ namespace island
     /// 1 kHz 调用：采样 → 控制 → 每周期只发一次 0x200 组帧。
     void poll(float dt_s);
 
-    // ---- 履带（速度控制）----
+    // 履带（速度控制）
     void setTrackSpeed(Index which, float rad_s);
     void stopTracks();
     [[nodiscard]] float trackSpeed(Index which);
 
-    // ---- 腿关节（位置控制）----
+    // 腿关节
     void setLegTarget(Index which, float rad);
     void extendLegs();
     void retractLegs();
@@ -37,16 +37,16 @@ namespace island
     [[nodiscard]] float legTarget(Index which);
     [[nodiscard]] float legPosition(Index which);
 
-    // ---- 整体 ----
+    // 整体
     void stopAll();
 
-    /// 登岛机构是否正在动作（履带在转 或 腿关节未到位）。
+    /// 登岛机构是否正在动作
     /// 用于和底盘小陀螺模式互锁。
     [[nodiscard]] bool active();
 
-    /// 四个电机的在线掩码（bit0..3 对应 Index 0..3）。
+    /// 四个电机的在线掩码
     [[nodiscard]] std::uint8_t onlineMask();
 
-    /// 打印一行状态（供 shell 的 island 命令）。
+    /// 打印一行状态
     void printStatus();
 }

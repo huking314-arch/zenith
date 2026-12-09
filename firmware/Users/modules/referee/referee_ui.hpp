@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 // 裁判系统自定义 UI（发送端，最小可用版本）
 //
@@ -70,44 +70,60 @@ namespace referee_ui
             std::uint32_t details_e = 0;
         };
 
-        /// 把位域打包成 12 字节（3 字节名字之后的部分），按协议位序自低到高。
+        /// 把位域打包成 15 字节（3 字节名字 + 12 字节位域），按协议位序自低到高。
+        /// 位域共 96 位，拆成三个 32 位字写入，避免 uint64_t 移位超过 63 位的 UB：
+        ///   word0 (bits  0-31): operate_type(3) figure_type(3) layer(4) color(4) details_a(9) details_b(9)
+        ///   word1 (bits 32-63): width(10) start_x(11) start_y(11)
+        ///   word2 (bits 64-95): details_c(10) details_d(11) details_e(11)
         inline void packFigure(const Figure& f, std::uint8_t* out)
         {
             out[0] = f.name[0];
             out[1] = f.name[1];
             out[2] = f.name[2];
 
-            std::uint64_t bits = 0;
-            std::uint32_t shift = 0;
-            auto put = [&](std::uint32_t value, std::uint32_t width) {
-                bits |= (static_cast<std::uint64_t>(value) & ((1ull << width) - 1ull)) << shift;
-                shift += width;
-            };
-            put(f.operate_type, 3);
-            put(f.figure_type, 3);
-            put(f.layer, 4);
-            put(f.color, 4);
-            put(f.details_a, 9);
-            put(f.details_b, 9);
-            put(f.width, 10);
-            put(f.start_x, 11);
-            put(f.start_y, 11);
-            put(f.details_c, 10);
-            put(f.details_d, 11);
-            put(f.details_e, 11);
+            // word0: bits 0-31
+            const std::uint32_t w0 =
+                ((f.operate_type & 0x7u)        <<  0) |
+                ((f.figure_type  & 0x7u)        <<  3) |
+                ((f.layer        & 0xFu)        <<  6) |
+                ((f.color        & 0xFu)        << 10) |
+                ((f.details_a    & 0x1FFu)      << 14) |
+                ((f.details_b    & 0x1FFu)      << 23);
+            // word1: bits 32-63
+            const std::uint32_t w1 =
+                ((f.width        & 0x3FFu)      <<  0) |
+                ((f.start_x      & 0x7FFu)      << 10) |
+                ((f.start_y      & 0x7FFu)      << 21);
+            // word2: bits 64-95
+            const std::uint32_t w2 =
+                ((f.details_c    & 0x3FFu)      <<  0) |
+                ((f.details_d    & 0x7FFu)      << 10) |
+                ((f.details_e    & 0x7FFu)      << 21);
 
-            // 共 96 位 = 12 字节，小端输出
-            for (int i = 0; i < 12; ++i)
-                out[3 + i] = static_cast<std::uint8_t>((bits >> (8 * i)) & 0xFFu);
+            // 小端写出，共 12 字节
+            out[ 3] = static_cast<std::uint8_t>((w0      ) & 0xFFu);
+            out[ 4] = static_cast<std::uint8_t>((w0 >>  8) & 0xFFu);
+            out[ 5] = static_cast<std::uint8_t>((w0 >> 16) & 0xFFu);
+            out[ 6] = static_cast<std::uint8_t>((w0 >> 24) & 0xFFu);
+            out[ 7] = static_cast<std::uint8_t>((w1      ) & 0xFFu);
+            out[ 8] = static_cast<std::uint8_t>((w1 >>  8) & 0xFFu);
+            out[ 9] = static_cast<std::uint8_t>((w1 >> 16) & 0xFFu);
+            out[10] = static_cast<std::uint8_t>((w1 >> 24) & 0xFFu);
+            out[11] = static_cast<std::uint8_t>((w2      ) & 0xFFu);
+            out[12] = static_cast<std::uint8_t>((w2 >>  8) & 0xFFu);
+            out[13] = static_cast<std::uint8_t>((w2 >> 16) & 0xFFu);
+            out[14] = static_cast<std::uint8_t>((w2 >> 24) & 0xFFu);
         }
 
         inline bool sendFrame(std::uint16_t cmd_id, const std::uint8_t* data, std::uint16_t len)
         {
             // 帧：A5 | len(2) | seq | CRC8 | cmd(2) | data | CRC16(2)
-            std::uint8_t frame[160]{};
+            // DMA 期间缓冲必须常驻，所以用 static
+            static std::uint8_t frame[160];
+            for (int i = 0; i < 160; ++i) frame[i] = 0;
             static std::uint8_t seq = 0;
 
-            const std::uint16_t data_length = static_cast<std::uint16_t>(len + 2);
+            const std::uint16_t data_length = static_cast<std::uint16_t>(len);
             frame[0] = kSof;
             frame[1] = static_cast<std::uint8_t>(data_length & 0xFFu);
             frame[2] = static_cast<std::uint8_t>((data_length >> 8) & 0xFFu);
@@ -123,7 +139,11 @@ namespace referee_ui
             frame[8 + len] = static_cast<std::uint8_t>((crc >> 8) & 0xFFu);
 
             const std::uint16_t total = static_cast<std::uint16_t>(9 + len);
-            return HAL_UART_Transmit(&huart1, frame, total, 20) == HAL_OK;
+            // 非阻塞发送：上一帧还没发完就丢掉这一帧（UI 是 10 Hz 刷新，丢帧无影响）。
+            // 绝不能在这里阻塞，否则会拖慢调用它的任务。
+            if (huart1.gState != HAL_UART_STATE_READY)
+                return false;
+            return HAL_UART_Transmit_DMA(&huart1, frame, total) == HAL_OK;
         }
     }
 

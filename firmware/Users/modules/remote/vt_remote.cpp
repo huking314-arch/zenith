@@ -1,4 +1,4 @@
-﻿#include "vt_remote.hpp"
+#include "vt_remote.hpp"
 
 #include "RPL/Deserializer.hpp"
 #include "RPL/Parser.hpp"
@@ -179,8 +179,9 @@ namespace remote
         };
 
         /// 一帧解析成功后判断它属于哪个类型：载荷变了的就是它。
-        /// 三种载荷都没变说明是重复帧（例如摇杆静止时的 VT03），按 VT03 计时，
-        /// 否则静止状态会被误判成断线。
+        /// 三种载荷都没变时无法确定类型（可能是静止摇杆的 VT03 重复帧，
+        /// 也可能是 0x0302/0x0304 的静态包），此时不刷新任何时间戳，
+        /// 宁可误判离线也不误判在线（防止 VT03 关机后被静态包"复活"）。
         void dispatchParsedFrames()
         {
             const Vt03Packet vt = g_des.get<Vt03Packet>();
@@ -211,15 +212,14 @@ namespace remote
 
             if (!changed)
             {
-                // 重复帧（摇杆静止时的 VT03 就是这种情况）只刷新时间戳，
-                // 否则静止状态会被误判成断线。若之前已经超时清零，则重新发布一次
-                // 当前值，保证 online 与状态一致。
+                // 三种载荷都没变：无法确定这帧属于哪个类型。
+                // 【安全第一】绝对不能在这里把 VT03 拉成在线——否则 VT03 关机后，
+                // 只要 0x0302/0x0304 还在发静态包，就会误判 VT03 在线并回放旧指令，
+                // 绕过断控保护。
+                // 代价：操作手把摇杆完全静止保持超过 timeout_ms（约 400 ms）时，
+                // VT03 会被误判断线（松杆/再动一下即恢复）。这是可接受的安全取舍；
+                // 彻底解决需要 RPL 提供按类型的回调/版本号。
                 ++g_dup_frames;
-                const bool was_offline = !g_vt03_online;
-                g_vt03_last_ms = nowMs();
-                g_vt03_online = true;
-                if (was_offline)
-                    publishRemote(g_last_vt03);
             }
         }
     }
@@ -334,160 +334,3 @@ namespace remote
         return s;
     }
 }
-
-// ============================================================================
-// 备用实现：手写 21 字节解析器（当前未启用，保留作对照）
-//
-// 实测：73 帧/秒、11,000 帧 badcrc=0、底盘任务连续 2.5 分钟无异常。
-// 协议：Manual《RoboMaster 裁判系统相机图传模块 VT03&VT13 使用说明书 v1.0》
-//       921600 8N1，每 14 ms 一帧 21 字节 = A9 53 + 17 字节位压缩载荷 + CRC16。
-//       CRC 实测为 MCRF4XX（反射版），与手册写的 CCITT-FALSE 不符；
-//       手写版两种都试，并把命中的组合记录下来。
-// ============================================================================
-#if 0
-namespace remote_handwritten_reference
-{
-    namespace
-    {
-        constexpr std::size_t kFrameLen = 21;
-        constexpr std::size_t kCrcOffset = 19;
-        constexpr std::uint8_t kHead0 = 0xA9;
-        constexpr std::uint8_t kHead1 = 0x53;
-        constexpr float kStickCenter = 1024.0f;
-        constexpr float kStickHalfSpan = 660.0f;
-
-        // 帧累加器。唯一写入点是 appendByte()，写之前检查 < kFrameLen，
-        // 所以不论收到什么数据都不可能越界写。
-        std::uint8_t g_acc[kFrameLen]{};
-        std::size_t g_acc_len = 0;
-
-        std::uint32_t g_frames = 0;
-        std::uint32_t g_bad_crc = 0;
-        std::uint32_t g_resync = 0;
-        std::uint8_t g_crc_variant = 0;
-
-        // CRC-16/CCITT-FALSE：poly 0x1021，init 0xFFFF，不反射，无 XOR。
-        std::uint16_t crcCcittFalse(const std::uint8_t* p, std::size_t n)
-        {
-            std::uint16_t crc = 0xFFFFu;
-            for (std::size_t i = 0; i < n; ++i)
-            {
-                crc ^= static_cast<std::uint16_t>(p[i]) << 8;
-                for (int b = 0; b < 8; ++b)
-                    crc = (crc & 0x8000u) ? static_cast<std::uint16_t>((crc << 1) ^ 0x1021u)
-                                          : static_cast<std::uint16_t>(crc << 1);
-            }
-            return crc;
-        }
-
-        // CRC-16/MCRF4XX：poly 0x1021，init 0xFFFF，输入输出都反射（实测设备用这个）。
-        std::uint16_t crcMcrf4xx(const std::uint8_t* p, std::size_t n)
-        {
-            std::uint16_t crc = 0xFFFFu;
-            for (std::size_t i = 0; i < n; ++i)
-            {
-                crc ^= p[i];
-                for (int b = 0; b < 8; ++b)
-                    crc = (crc & 1u) ? static_cast<std::uint16_t>((crc >> 1) ^ 0x8408u)
-                                     : static_cast<std::uint16_t>(crc >> 1);
-            }
-            return crc;
-        }
-
-        // 两种 CRC × 两种字节序都试，命中即接受，并记录命中的组合。
-        // 变体编号：1=CCITT/LE 2=CCITT/BE 3=MCRF4XX/LE 4=MCRF4XX/BE
-        bool verifyCrc(const std::uint8_t* f, std::uint8_t& variant)
-        {
-            const auto raw = static_cast<std::uint16_t>(f[kCrcOffset] | (f[kCrcOffset + 1] << 8));
-            const auto swapped = static_cast<std::uint16_t>((raw >> 8) | (raw << 8));
-            const std::uint16_t ccitt = crcCcittFalse(f, kCrcOffset);
-            const std::uint16_t mcrf = crcMcrf4xx(f, kCrcOffset);
-
-            if (ccitt == raw) { variant = 1; return true; }
-            if (ccitt == swapped) { variant = 2; return true; }
-            if (mcrf == raw) { variant = 3; return true; }
-            if (mcrf == swapped) { variant = 4; return true; }
-            variant = 0;
-            return false;
-        }
-
-        /// 取 LSB-first 位段，len <= 16。
-        std::uint32_t bitsAt(const std::uint8_t* f, unsigned off, unsigned len)
-        {
-            std::uint32_t v = 0;
-            for (unsigned i = 0; i < len; ++i)
-            {
-                const unsigned bit = off + i;
-                v |= static_cast<std::uint32_t>((f[bit >> 3] >> (bit & 7u)) & 1u) << i;
-            }
-            return v;
-        }
-
-        std::uint16_t bits16(const std::uint8_t* f, unsigned off)
-        {
-            return static_cast<std::uint16_t>(bitsAt(f, off, 16));
-        }
-
-        std::int16_t bitsS16(const std::uint8_t* f, unsigned off)
-        {
-            return static_cast<std::int16_t>(bits16(f, off));
-        }
-
-        void publishFrame(const std::uint8_t* f)
-        {
-            RemoteState st{};
-            // 通道 0/1 = 右摇杆 水平/竖直，通道 2/3 = 左摇杆 竖直/水平
-            st.rx = normalizeStick(static_cast<std::uint16_t>(bitsAt(f, 16, 11)), 0.03f);
-            st.ry = normalizeStick(static_cast<std::uint16_t>(bitsAt(f, 27, 11)), 0.03f);
-            st.ly = normalizeStick(static_cast<std::uint16_t>(bitsAt(f, 38, 11)), 0.03f);
-            st.lx = normalizeStick(static_cast<std::uint16_t>(bitsAt(f, 49, 11)), 0.03f);
-            st.wheel = normalizeStick(static_cast<std::uint16_t>(bitsAt(f, 65, 11)), 0.03f);
-            st.switch_state = static_cast<std::uint8_t>(bitsAt(f, 60, 2)); // C=0 N=1 S=2
-            st.pause_btn = static_cast<std::uint8_t>(bitsAt(f, 62, 1));
-            st.custom_left = static_cast<std::uint8_t>(bitsAt(f, 63, 1));
-            st.custom_right = static_cast<std::uint8_t>(bitsAt(f, 64, 1));
-            st.trigger = static_cast<std::uint8_t>(bitsAt(f, 76, 1));
-            st.mouse_x = bitsS16(f, 80);
-            st.mouse_y = bitsS16(f, 96);
-            st.mouse_z = bitsS16(f, 112);
-            st.mouse_left = static_cast<std::uint8_t>(bitsAt(f, 128, 2));
-            st.mouse_right = static_cast<std::uint8_t>(bitsAt(f, 130, 2));
-            st.mouse_middle = static_cast<std::uint8_t>(bitsAt(f, 132, 2));
-            st.key_mask = bits16(f, 136);
-
-            st.online = true;
-            st.last_rx_ms = HAL_GetTick();
-            st.rx_count = ++g_frames;
-            state::write(st);
-        }
-
-        void appendByte(std::uint8_t b)
-        {
-            if (g_acc_len == 0 && b != kHead0)
-                return;
-
-            if (g_acc_len == 1 && b != kHead1)
-            {
-                g_acc_len = (b == kHead0) ? 1u : 0u;
-                ++g_resync;
-                return;
-            }
-
-            if (g_acc_len < kFrameLen)
-                g_acc[g_acc_len++] = b;
-            if (g_acc_len < kFrameLen)
-                return;
-
-            g_acc_len = 0;
-            std::uint8_t variant = 0;
-            if (!verifyCrc(g_acc, variant))
-            {
-                ++g_bad_crc;
-                return;
-            }
-            g_crc_variant = variant;
-            publishFrame(g_acc);
-        }
-    }
-}
-#endif

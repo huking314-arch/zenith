@@ -21,7 +21,7 @@ namespace chassis_cmd
         std::atomic<bool> g_estop{false};
         std::atomic<bool> g_gain_pending{false};
 
-        // Yaw 航向补偿（C4）。浮点同样按"毫"存成整数保证原子性。
+
         std::atomic<bool> g_yaw_enabled{false};
         std::atomic<std::int32_t> g_yaw_kp{2000};
         std::atomic<std::int32_t> g_yaw_kd{50};

@@ -1,4 +1,4 @@
-﻿#include "buzzer_task.hpp"
+#include "buzzer_task.hpp"
 #include "buzzer.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"

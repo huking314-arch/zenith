@@ -136,7 +136,7 @@ namespace island
         if (!g_initialised)
             return;
 
-        // 守卫：没有任何登岛电机在线时（例如 CAN3 还没接线），不驱动也不组帧。
+        // 没有任何登岛电机在线时，不驱动也不组帧。
         // 否则每毫秒往一条没有应答的总线上发帧，会让 CAN3 反复进入 bus-off，
         // 白白消耗 CPU 与错误中断。
         if (onlineMask() == 0)
@@ -178,7 +178,7 @@ namespace island
         motor::DjiM3508Motor::flushBus(kCanBus);
     }
 
-    // ------------------------------------------------------------------ 履带
+    //  履带
     void setTrackSpeed(Index which, float rad_s)
     {
         if (which != Index::rightTrack && which != Index::leftTrack)
@@ -203,7 +203,7 @@ namespace island
         return g_track_cmd[static_cast<std::size_t>(which)];
     }
 
-    // ---------------------------------------------------------------- 腿关节
+    //  腿关节
     void setLegTarget(Index which, float rad)
     {
         if (which != Index::leftLeg && which != Index::rightLeg)
@@ -257,7 +257,7 @@ namespace island
         return wheelOf(which).feedback().position_rad;
     }
 
-    // ------------------------------------------------------------------ 整体
+    // 整体
     void stopAll()
     {
         stopTracks();

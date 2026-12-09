@@ -119,9 +119,11 @@ uint8_t usb_cdc_is_configured(void) {
 /* Create buffer for reception and transmission           */
 /* It's up to user to redefine and/or remove those define */
 /** Received data over USB are stored in this buffer      */
-__attribute__((section(".RAM_D2"), aligned(32))) uint8_t UserRxBufferHS[APP_RX_DATA_SIZE];
+uint8_t UserRxBufferHS[APP_RX_DATA_SIZE];
+
 /** Data to send over USB CDC are stored in this buffer   */
-__attribute__((section(".RAM_D2"), aligned(32))) uint8_t UserTxBufferHS[APP_TX_DATA_SIZE];
+uint8_t UserTxBufferHS[APP_TX_DATA_SIZE];
+
 /* USER CODE BEGIN PRIVATE_VARIABLES */
 
 /* USER CODE END PRIVATE_VARIABLES */

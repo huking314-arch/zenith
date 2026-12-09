@@ -5,6 +5,7 @@
 #include <type_traits>
 
 #include "cmsis_os2.h"
+#include "stm32h7xx.h"   // __get_IPSR 由 core_cm7.h 提供
 
 template <typename T>
 

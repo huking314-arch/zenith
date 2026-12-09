@@ -76,7 +76,7 @@ namespace chassis_def
     constexpr float kSpinRateRadS = 3.0f;
     constexpr float kSpinTranslateScale = 0.6f;
 
-    // ------------------------------------------------------- 故障监测与保护
+
     // 反馈超时：超过这个时间没有收到 C620 回帧就判定该轮掉线。
     // 1 kHz 反馈下 150 ms 约等于丢掉 150 帧，既不会误判也不会迟钝。
 
@@ -102,7 +102,6 @@ namespace chassis_def
     // offline，所以默认关闭；C2 重做完再打开。
     constexpr bool kFaultOnRemoteLoss = false;
 
-    // ------------------------------------------------------------------- 总线恢复
     // 只对"上电后曾经上线过"的轮子做掉线检测。
     //
     // true  = 台架单电机调试：没接的轮子不算故障，接过之后再拔掉仍然报警。
@@ -119,11 +118,10 @@ namespace chassis_def
     // 两次受控重启的最小间隔，避免反复 Stop/Start。
     constexpr uint32_t kBusOffRestartCooldownMs = 1000;
 
-    // ------------------------------------------------------------- 故障灯闪烁
+
     // 故障时红色与熄灭交替的周期（半周期）。
     constexpr uint32_t kFaultLedBlinkMs = 250;
 
-    // ---------------------------------------------------------- Yaw 航向补偿
     // 麦轮直行/横移时受力不对称，车体会慢慢偏航。开了航向补偿后，用 IMU 的
     // yaw 锁定目标航向，偏差转成补偿角速度叠加到 vw。
     //
