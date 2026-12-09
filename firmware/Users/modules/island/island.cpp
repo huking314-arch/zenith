@@ -1,4 +1,4 @@
-﻿#include "island.hpp"
+#include "island.hpp"
 
 #include "island_motor_def.hpp"
 

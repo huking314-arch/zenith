@@ -19,7 +19,17 @@
 // 【当前启用】RPL 路线（里程碑 C2 明确要求）：
 //   RPL::Parser<VT03RemotePacket, CustomControllerData, RemoteControl>
 //   解析、CRC 校验、位压缩反序列化全部交给 RPL。
-//   帧计数用 RPL 官方的 ConnectionMonitor 拿"总帧数"，再按载荷变化归到具体类型。
+//
+//   帧类型怎么区分：RPL 的 ConnectionMonitor 回调只通知"收到一帧"，不带类型，
+//   所以类型归属改用 Deserializer 的按类型写入计数 write_count<T>()——RPL 每把
+//   一帧写进内存池，该类型的计数就 +1。在 push_data() 前后各读一次计数，
+//   计数变了的类型就是这一批字节里真实解析出来的类型（cmd + 长度 + CRC 都对上
+//   才会写进内存池）。因此：
+//     * 载荷静止（摇杆回中、挡位不变）时依然每帧刷新在线计时，不会误判断线；
+//     * 只有 0x0302/0x0304 在发的时候 VT03 不会被拉回在线，断控保护有效；
+//     * 不需要 memcmp 比较载荷，也不需要"这一帧到底属于谁"的猜测和补丁。
+//   代价：RPL/Deserializer.hpp 需要本仓库的本地补丁 write_count()，
+//   升级 RPL 后要按该函数的注释重新合入。
 //
 // 【备用实现】文件末尾注释块里的手写 21 字节解析器。
 //   实测数据（2026-12-04）：73 帧/秒、11,000 帧 badcrc=0、底盘任务连续 2.5 分钟
@@ -43,26 +53,29 @@ namespace remote
 
         RPL::Deserializer<Vt03Packet, CustomPacket, RemoteControlPacket> g_des{};
 
-        /// RPL 连接监视器：每成功解析一帧（CRC 已通过）回调一次。
-        /// Parser 只提供这个不带类型信息的钩子，所以类型归属在下面按载荷变化判断。
-        std::uint32_t g_total_frames = 0;
-        std::uint32_t g_max_total_frames = 0; // 便于发现计数回绕/异常
-        struct FrameMonitor
-        {
-            void on_packet_received() noexcept
-            {
-                ++g_total_frames;
-                if (g_total_frames > g_max_total_frames)
-                    g_max_total_frames = g_total_frames;
-            }
-        };
-
-        RPL::Parser<FrameMonitor, Vt03Packet, CustomPacket, RemoteControlPacket> g_parser{g_des};
+        // Parser 不再需要 ConnectionMonitor：类型归属由下面的按类型写入计数判定，
+        // 计数只在"这一帧真的被写进内存池"时才变，天然排除其它类型和其它 cmd。
+        RPL::Parser<Vt03Packet, CustomPacket, RemoteControlPacket> g_parser{g_des};
 
         // 每次 push_data 的批大小。RPL::Parser 内部环形缓冲是
         // bit_ceil(max_frame_size * 4) = 256 字节（最大帧 39 字节 = 0x0302），
         // 一次喂太多会被整批拒绝，所以分小块送进去。
         constexpr std::size_t kFeedChunk = 64;
+
+        /// 三种包各自累计写入帧数的快照，用来判断"这一批字节里收到了哪种包"。
+        struct FrameMarks
+        {
+            std::uint32_t vt03;
+            std::uint32_t cc;
+            std::uint32_t rc;
+        };
+
+        FrameMarks readMarks()
+        {
+            return {g_des.write_count<Vt03Packet>(),
+                    g_des.write_count<CustomPacket>(),
+                    g_des.write_count<RemoteControlPacket>()};
+        }
 
         std::uint32_t g_bytes = 0;
         std::uint32_t g_push_errors = 0;
@@ -71,17 +84,11 @@ namespace remote
         std::uint32_t g_vt03_frames = 0;
         std::uint32_t g_cc_frames = 0;
         std::uint32_t g_rc_frames = 0;
-        std::uint32_t g_dup_frames = 0; // 载荷与上一帧完全相同的帧
 
         std::uint32_t g_vt03_last_ms = 0;
         bool g_vt03_online = false;
         std::uint32_t g_cc_last_ms = 0;
         bool g_cc_online = false;
-        std::uint32_t g_rc_last_ms = 0;
-
-        Vt03Packet g_last_vt03{};
-        CustomPacket g_last_cc{};
-        RemoteControlPacket g_last_rc{};
 
         std::uint32_t nowMs()
         {
@@ -98,6 +105,9 @@ namespace remote
                     static_cast<unsigned>(g_push_errors));
         }
 
+        /// 用最近一帧 VT03 的内容发布快照。调用方（dispatchParsedFrames）
+        /// 已经刷新了 g_vt03_last_ms / g_vt03_online / g_vt03_frames，
+        /// 这里只做字段映射。
         void publishRemote(const Vt03Packet& pkt)
         {
             RemoteState st{};
@@ -125,14 +135,13 @@ namespace remote
                 (pkt.key_r << 8) | (pkt.key_f << 9) | (pkt.key_g << 10) | (pkt.key_z << 11) |
                 (pkt.key_x << 12) | (pkt.key_c << 13) | (pkt.key_v << 14) | (pkt.key_b << 15));
 
-            g_vt03_last_ms = nowMs();
-            g_vt03_online = true;
-            st.online = true;
+            st.online = g_vt03_online;
             st.last_rx_ms = g_vt03_last_ms;
-            st.rx_count = ++g_vt03_frames;
+            st.rx_count = g_vt03_frames;
             state::write(st);
         }
 
+        /// 同 publishRemote：在线计时与帧计数由调用方先刷新。
         void publishCustom(const CustomPacket& pkt)
         {
             CustomControllerState cs{};
@@ -140,11 +149,9 @@ namespace remote
                 sizeof(cs.payload) < sizeof(pkt.data) ? sizeof(cs.payload) : sizeof(pkt.data);
             std::memcpy(cs.payload.data(), pkt.data.data(), n);
 
-            g_cc_last_ms = nowMs();
-            g_cc_online = true;
-            cs.online = true;
+            cs.online = g_cc_online;
             cs.last_rx_ms = g_cc_last_ms;
-            cs.rx_count = ++g_cc_frames;
+            cs.rx_count = g_cc_frames;
             state::write(cs);
         }
 
@@ -178,49 +185,34 @@ namespace remote
             }
         };
 
-        /// 一帧解析成功后判断它属于哪个类型：载荷变了的就是它。
-        /// 三种载荷都没变时无法确定类型（可能是静止摇杆的 VT03 重复帧，
-        /// 也可能是 0x0302/0x0304 的静态包），此时不刷新任何时间戳，
-        /// 宁可误判离线也不误判在线（防止 VT03 关机后被静态包"复活"）。
-        void dispatchParsedFrames()
+        /// 一批字节喂完之后，用按类型的写入计数判断这一批里解析出了哪几种包。
+        /// 计数变了就说明 RPL 真的解出了这种包（帧头 + 长度 + CRC 全部对上，
+        /// 并且被写进了该类型的内存池），于是刷新它的在线计时：
+        ///   * 载荷静止（摇杆回中、挡位不变）时同样每帧刷新，不会误判断线；
+        ///   * 0x0302/0x0304 的写入计数只影响 CC，VT03 缺席时不会被拉回在线，
+        ///     断控保护不受影响。
+        void dispatchParsedFrames(const FrameMarks& before, const FrameMarks& after)
         {
-            const Vt03Packet vt = g_des.get<Vt03Packet>();
-            const CustomPacket cc = g_des.get<CustomPacket>();
-            const RemoteControlPacket rc = g_des.get<RemoteControlPacket>();
+            const std::uint32_t now = nowMs();
 
-            bool changed = false;
-
-            if (std::memcmp(&vt, &g_last_vt03, sizeof(vt)) != 0)
+            if (after.vt03 != before.vt03)
             {
-                g_last_vt03 = vt;
-                publishRemote(vt);
-                changed = true;
-            }
-            if (std::memcmp(&cc, &g_last_cc, sizeof(cc)) != 0)
-            {
-                g_last_cc = cc;
-                publishCustom(cc);
-                changed = true;
-            }
-            if (std::memcmp(&rc, &g_last_rc, sizeof(rc)) != 0)
-            {
-                g_last_rc = rc;
-                g_rc_last_ms = nowMs();
-                ++g_rc_frames;
-                changed = true;
+                g_vt03_frames += after.vt03 - before.vt03;
+                g_vt03_last_ms = now;
+                g_vt03_online = true;
+                publishRemote(g_des.get<Vt03Packet>());
             }
 
-            if (!changed)
+            if (after.cc != before.cc)
             {
-                // 三种载荷都没变：无法确定这帧属于哪个类型。
-                // 【安全第一】绝对不能在这里把 VT03 拉成在线——否则 VT03 关机后，
-                // 只要 0x0302/0x0304 还在发静态包，就会误判 VT03 在线并回放旧指令，
-                // 绕过断控保护。
-                // 代价：操作手把摇杆完全静止保持超过 timeout_ms（约 400 ms）时，
-                // VT03 会被误判断线（松杆/再动一下即恢复）。这是可接受的安全取舍；
-                // 彻底解决需要 RPL 提供按类型的回调/版本号。
-                ++g_dup_frames;
+                g_cc_frames += after.cc - before.cc;
+                g_cc_last_ms = now;
+                g_cc_online = true;
+                publishCustom(g_des.get<CustomPacket>());
             }
+
+            // 0x0304 只做统计：目前没有模块消费键鼠遥控帧。
+            g_rc_frames += after.rc - before.rc;
         }
     }
 
@@ -231,23 +223,16 @@ namespace remote
 
         g_cfg = cfg;
         g_rx_rb.reset();
-        g_total_frames = 0;
-        g_max_total_frames = 0;
         g_bytes = 0;
         g_push_errors = 0;
         g_last_err_ms = 0;
         g_vt03_frames = 0;
         g_cc_frames = 0;
         g_rc_frames = 0;
-        g_dup_frames = 0;
         g_vt03_last_ms = 0;
         g_vt03_online = false;
         g_cc_last_ms = 0;
         g_cc_online = false;
-        g_rc_last_ms = 0;
-        g_last_vt03 = Vt03Packet{};
-        g_last_cc = CustomPacket{};
-        g_last_rc = RemoteControlPacket{};
 
         state::write(RemoteState{});
         state::write(CustomControllerState{});
@@ -288,7 +273,7 @@ namespace remote
         while (offset < bytes.size())
         {
             const std::size_t chunk = std::min(kFeedChunk, bytes.size() - offset);
-            const std::uint32_t before = g_total_frames;
+            const FrameMarks before = readMarks();
 
             if (!g_parser.push_data(bytes.data() + offset, chunk))
             {
@@ -297,8 +282,7 @@ namespace remote
             }
             offset += chunk;
 
-            if (g_total_frames != before)
-                dispatchParsedFrames();
+            dispatchParsedFrames(before, readMarks());
         }
     }
 
@@ -321,11 +305,10 @@ namespace remote
     {
         Stats s{};
         s.bytes = g_bytes;
-        s.total_frames = g_max_total_frames;
+        s.total_frames = g_vt03_frames + g_cc_frames + g_rc_frames;
         s.vt03_frames = g_vt03_frames;
         s.cc_frames = g_cc_frames;
         s.rc_frames = g_rc_frames;
-        s.dup_frames = g_dup_frames;
         s.push_errors = g_push_errors;
         s.last_rx_ms = g_vt03_last_ms;
         s.online = g_vt03_online;

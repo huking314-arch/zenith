@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "stm32h7xx_hal.h"
 #include <cstdint>
@@ -20,9 +20,8 @@ namespace remote
     struct Stats
     {
         std::uint32_t bytes;        ///< 累计收到的字节数
-        std::uint32_t total_frames; ///< RPL 解析成功的总帧数（CRC 全部通过）
-        std::uint32_t vt03_frames;  ///< VT03 遥控帧（含重复帧）
-        std::uint32_t dup_frames;   ///< 与上一帧载荷完全相同的帧数
+        std::uint32_t total_frames; ///< 三种包各自帧数之和
+        std::uint32_t vt03_frames;  ///< VT03 遥控帧（含载荷静止的重复帧）
         std::uint32_t cc_frames;    ///< 0x0302 自定义控制器帧（CRC 有效）
         std::uint32_t rc_frames;    ///< 0x0304 遥控数据帧（CRC 有效）
         std::uint32_t push_errors;  ///< 喂给 Parser 时被拒绝的批次数

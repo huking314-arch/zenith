@@ -54,7 +54,7 @@ static void ws2812_force_reset_pulse(void)
 }
 
 /**
- * @brief 灏?1 涓瓧鑺傜紪鐮佷负 8 涓?SPI 瀛楄妭锛圡SB first锛夈€?
+ * @brief 将 1 个字节编码为 8 个 SPI 字节（MSB first）。
  */
 static void ws2812_encode_byte(uint8_t val, uint8_t *dst)
 {

@@ -275,10 +275,9 @@ namespace shell_system
         const auto s  = remote::stats();
         const auto r  = state::get<RemoteState>();
         const auto cc = state::get<CustomControllerState>();
-        log_inf("rc online=%d frames=%u dup=%u bytes=%u rejected=%u age=%u ms",
+        log_inf("rc online=%d frames=%u bytes=%u rejected=%u age=%u ms",
                 s.online ? 1 : 0,
                 static_cast<unsigned>(s.vt03_frames),
-                static_cast<unsigned>(s.dup_frames),
                 static_cast<unsigned>(s.bytes),
                 static_cast<unsigned>(s.push_errors),
                 static_cast<unsigned>(s.age_ms));

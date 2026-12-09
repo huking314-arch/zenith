@@ -44,6 +44,9 @@ struct State
     std::uint32_t remote_lost_led_until = 0;
     std::size_t   melody_index         = 0;
     std::uint32_t melody_next_ms       = 0;
+        // 断线防抖：换档瞬间可能丢几帧，必须持续离线才告警
+        std::uint32_t offline_since_ms     = 0;
+        bool          loss_announced       = false;
     // 航向补偿调试量（供 ChassisCommandState 读取）
     float yaw_target_dbg  = 0.0f;
     float yaw_current_dbg = 0.0f;

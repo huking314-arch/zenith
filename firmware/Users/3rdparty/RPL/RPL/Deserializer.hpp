@@ -213,6 +213,32 @@ public:
   };
 
   /**
+   * @brief 获取指定类型的累计写入帧数
+   *
+   * 每成功解析一帧并写入 MemoryPool 时，该类型对应的 SeqLock 版本号会 +2
+   * （写入前 +1、写入后 +1），所以版本号 / 2 就是该类型累计写入的帧数。
+   *
+   * 用途：RPL 的 ConnectionMonitor 回调只通知"收到一帧"，不带包类型信息。
+   * 上层在 Parser::push_data() 前后各读一次这里的计数，计数变了的类型就是
+   * 这一批字节里真实解析出来的类型，不必比较载荷内容。
+   *
+   * @tparam T 要查询的数据包类型
+   * @return 该类型累计写入的帧数
+   *
+   * @note zenith 本地补丁：升级 RPL 后需要重新合入本函数。
+   */
+  template <typename T>
+    requires Deserializable<T, Ts...>
+  std::uint32_t write_count() const noexcept {
+    constexpr auto seq_idx = Collector::template type_seq_index<T>();
+#ifdef RPL_USE_STD_ATOMIC
+    return versions_[seq_idx].load(std::memory_order_relaxed) / 2u;
+#else
+    return static_cast<std::uint32_t>(versions_[seq_idx]) / 2u;
+#endif
+  }
+
+  /**
    * @brief 获取指定类型的直接引用
    *
    * 获取内存池中指定类型的直接引用，无拷贝。

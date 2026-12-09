@@ -167,17 +167,33 @@ bool step(State& s,
         }
     }
 
-    if (s.remote_was_online && !remote.online)
+    // 断线判定带 300 ms 防抖：换档位时遥控可能短暂丢帧，
+    // 不能一丢帧就播小星星（之前换档就响就是这个原因）。
+    constexpr std::uint32_t kLossDebounceMs = 300u;
+    if (!remote.online)
     {
-        s.melody_index         = 0;
-        s.melody_next_ms       = now_ms;
-        s.remote_lost_led_until = now_ms + 2000u;
-        state::write(LedState{true, 0, 200, 0});
-        log_wrn("[chassis] remote lost: motors off (playing 小星星, green flash)");
+        if (s.offline_since_ms == 0)
+            s.offline_since_ms = now_ms;
+        const bool long_enough =
+            static_cast<std::uint32_t>(now_ms - s.offline_since_ms) >= kLossDebounceMs;
+        if (long_enough && !s.loss_announced)
+        {
+            s.loss_announced        = true;
+            s.melody_index          = 0;
+            s.melody_next_ms        = now_ms;
+            s.remote_lost_led_until = now_ms + 2000u;
+            state::write(LedState{true, 0, 200, 0});
+            log_wrn("[chassis] remote lost: motors off (playing xiaoxingxing, green flash)");
+        }
     }
-    if (!s.remote_was_online && remote.online)
-        log_inf("[chassis] remote back online (switch=%u)",
-                static_cast<unsigned>(remote.switch_state));
+    else
+    {
+        if (s.loss_announced)
+            log_inf("[chassis] remote back online (switch=%u)",
+                    static_cast<unsigned>(remote.switch_state));
+        s.offline_since_ms = 0;
+        s.loss_announced   = false;
+    }
     s.remote_was_online = remote.online;
 
     // 小星星旋律

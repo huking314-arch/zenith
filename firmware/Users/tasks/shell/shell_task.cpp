@@ -1,4 +1,4 @@
-﻿// Shell 任务主循环 + 命令表。
+// Shell 任务主循环 + 命令表。
 // 底盘命令见 cmds_chassis.cpp，系统/硬件命令见 cmds_system.cpp。
 // 机械臂组新增命令请创建 cmds_arm.hpp/cpp 并在 CMD_TABLE 末尾追加条目。
 

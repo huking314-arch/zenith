@@ -1,4 +1,4 @@
-﻿#ifndef ZENITH_chassis_cmd_HPP
+#ifndef ZENITH_chassis_cmd_HPP
 #define ZENITH_chassis_cmd_HPP
 
 #include <cstdint>
