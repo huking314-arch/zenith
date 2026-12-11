@@ -10,6 +10,9 @@ namespace shell_system
 void cmd_sys_info();
 void cmd_imu();
 void cmd_can_diag();
+// SC0：清零 CAN 统计，等 1 s 再打印，得到的数值就是「每秒帧率」。
+// 验收判据 tex_ok≈500/s、rx_msg≈2000/s、tx_fail==0、rx_unknown==0、bus_off==0 用它一次读出。
+void cmd_can_rate();
 void cmd_power_status();
 void cmd_send_buzzer(int tone, int times, int duration);
 void cmd_flash_test();

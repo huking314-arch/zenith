@@ -75,6 +75,14 @@ struct ChassisState
     uint8_t online_mask;
     uint32_t timestamp_ms; // Publication time, not the last feedback time.
 
+    // SC0 验收用观测值：rx_count 是累计反馈帧数，feedback_hz 是任务侧 1 s 窗口
+    // 统计算出的实测反馈频率（正常应等于电调设置的反馈频率）；
+    // dt_ms / loop_hz 是 DWT 实测的控制周期（正常应等于 chassis_def::kPeriodMs）。
+    std::array<uint32_t, 4> rx_count;
+    std::array<uint16_t, 4> feedback_hz;
+    float dt_ms;
+    uint16_t loop_hz;
+
     // Fault monitoring (C6). fault_flags is a bit mask of what is wrong right
     // now, fault_wheels marks which ESC IDs are involved, and fault_active says
     // the task is in FAULT_SAFE (all four wheels forced to zero output).
@@ -154,6 +162,11 @@ struct ChassisCommandState
     float yaw_current;    // 当前航向 (rad)
     float yaw_error;      // wrap_to_pi(target - current) (rad)
     float yaw_comp;       // 本周期叠加的补偿角速度 (rad/s)
+
+    // 小陀螺（C5）：本周期实际下发的自转角速度，以及按轮速预算算出的上限。
+    // 平移打杆时 spin_cap 会低于 kSpinRateRadS，说明自转正在给平移让路。
+    float spin_omega;
+    float spin_cap;
 };
 static_assert(std::is_trivially_copyable_v<ChassisCommandState>);
 

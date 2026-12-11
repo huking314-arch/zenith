@@ -137,6 +137,38 @@ namespace chassis_cmd
     // 单轮角度保持开关（B 方案）：外壳命令 wheelhold on|off 写，底盘任务读。
     void setWheelHold(bool on);
     [[nodiscard]] bool wheelHold();
+
+    // 松手位置保持开关（C5）：外壳命令 poshold on|off 写，底盘任务读。
+    // 关闭时松手不会按里程计回位，车只受速度环影响。
+    void setPosHold(bool on);
+    [[nodiscard]] bool posHold();
+
+    // 航向补偿是否跟随档位（默认 ON = 只有 S 档自动开启）。
+    // 关掉之后档位不再覆盖，由 yaw_switch on|off 手动决定，任意档位都能用。
+    void setYawFollow(bool on);
+    [[nodiscard]] bool yawFollow();
+
+    // ------------------------------------------------- 小陀螺波形（C5）
+    // 0 = 恒速，1 = 纯正弦摆动（ω 过零），2 = 偏置正弦（始终同向，速度快慢交替）
+    enum class SpinWave : std::uint8_t
+    {
+        constant = 0,
+        sine     = 1,
+        bias     = 2,
+    };
+
+    struct SpinTuning
+    {
+        SpinWave wave{static_cast<SpinWave>(chassis_def::kSpinWaveDefault)};
+        float rate_rad_s{chassis_def::kSpinRateRadS};   // 恒速值 / bias 的直流分量
+        float amp_rad_s{chassis_def::kSpinSineAmpRadS};
+        float freq_hz{chassis_def::kSpinSineFreqHz};
+    };
+
+    void setSpin(const SpinTuning& tuning);
+    // True once after a change; the chassis task applies and the pending flag clears.
+    [[nodiscard]] bool takeSpin(SpinTuning& tuning);
+    [[nodiscard]] SpinTuning spin();
     [[nodiscard]] YawTuning yaw();
     [[nodiscard]] bool yawEnabled();
     [[nodiscard]] Request poll();

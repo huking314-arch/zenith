@@ -16,6 +16,15 @@ namespace chassis_remote {
 
 namespace {
 
+// 小陀螺波形状态。只有 chassis 任务调用 step()，不需要加锁。
+// 相位用累加实现（不用 now_ms 直接算正弦，32 位 tick 大了会丢精度）。
+chassis_cmd::SpinTuning g_spin_tuning{};
+bool  g_spin_tuning_init = false;
+float g_spin_phase       = 0.0f;
+bool  g_spin_entered     = false;
+float g_spin_omega       = 0.0f;   // 上一周期实际下发的自转角速度（用于斜率限制）
+float g_spin_cap_dbg     = 0.0f;   // 本周期预算算出的自转上限（调试用）
+
 /// 航向补偿：把遥控指令的 vw 经 YawCompensator 修正后返回。
 algo::ChassisTwist applyYaw(algo::ChassisTwist twist,
                              float dt,
@@ -146,6 +155,15 @@ bool step(State& s,
 {
     drive_all = false;
 
+    // 离开 SPIN 时清标记，下次进入从头开始计相位；同时把调试量归零，
+    // 否则 chassis 会一直显示上一次退出时的小陀螺转速。
+    if (s.sub_mode != 1)
+    {
+        g_spin_entered = false;
+        g_spin_omega   = 0.0f;
+        g_spin_cap_dbg = 0.0f;
+    }
+
     // ---- wall_flip 优先 -----------------------------------------------------
     if (handleWallFlip(wheels, snapshot, dt_s, now_ms))
         return true;
@@ -153,8 +171,9 @@ bool step(State& s,
     // ---- 遥控断线 / 恢复音效 ------------------------------------------------
     const auto remote = state::get<RemoteState>();
 
-    // 航向补偿跟着档位走（每帧比一次，仅状态变化时下发）
-    if (remote.online)
+    // 航向补偿默认跟着档位走（S 档开）。yaw_follow off 之后就不再覆盖，
+    // 由 yaw_switch on|off 手动决定，任意档位都能用。
+    if (remote.online && chassis_cmd::yawFollow())
     {
         const bool want_yaw = (remote.switch_state == chassis_def::kRemoteYawOnSwitch);
         auto tuning = chassis_cmd::yaw();
@@ -385,9 +404,57 @@ bool step(State& s,
             .vw_rad_s = -remote.lx * chassis_def::kRemoteMaxYawRadS,
         };
 
+        // 操作手是否真的在给指令：必须在 applyYaw / 刹转 / 小陀螺之前判断。
+        // 用补偿后的 twist 判断会让"车头偏了一点、补偿输出非零"直接关掉位置保持，
+        // 参考点也跟着丢，于是被踢歪之后永远回不到原位。
+        const bool sticks_centred = (twist.vx_m_s == 0.0f) &&
+                                    (twist.vy_m_s == 0.0f) &&
+                                    (twist.vw_rad_s == 0.0f);
+
         if (s.sub_mode == 1) // SPIN（小陀螺）
         {
             s.pos_hold_active = false;
+
+            // 波形参数：shell 改完立即生效（takeSpin 只返回一次）
+            if (!g_spin_tuning_init)
+            {
+                g_spin_tuning      = chassis_cmd::spin();
+                g_spin_tuning_init = true;
+            }
+            chassis_cmd::SpinTuning new_tuning{};
+            if (chassis_cmd::takeSpin(new_tuning))
+            {
+                g_spin_tuning = new_tuning;
+                g_spin_phase  = 0.0f;   // 改波形从 0 相位重新开始
+            }
+            if (!g_spin_entered)
+            {
+                g_spin_phase   = 0.0f;  // 每次进入 SPIN 都从头开始
+                g_spin_entered = true;
+            }
+
+            // 自转角速度波形
+            float omega = g_spin_tuning.rate_rad_s;
+            bool  has_ripple = (g_spin_tuning.wave != chassis_cmd::SpinWave::constant);
+            float phase_sin = 0.0f;
+            if (has_ripple)
+            {
+                constexpr float kTwoPi = 6.283185307179586f;
+                phase_sin = std::sin(g_spin_phase);
+                g_spin_phase += kTwoPi * g_spin_tuning.freq_hz * dt_s;
+                if (g_spin_phase >= kTwoPi) g_spin_phase -= kTwoPi;
+                if (g_spin_tuning.wave == chassis_cmd::SpinWave::sine)
+                {
+                    omega = g_spin_tuning.amp_rad_s * phase_sin;   // 摆动，会过零
+                }
+                else
+                {
+                    // 偏置正弦：在 [rate, rate + amp] 之间起伏，下限就是 rate
+                    omega = g_spin_tuning.rate_rad_s +
+                            0.5f * g_spin_tuning.amp_rad_s * (1.0f + phase_sin);
+                }
+            }
+
             const auto imu_now = state::get<ImuState>();
             const float yaw_now = algo::wrapToPi(
                 imu_now.euler_angle.yaw * chassis_def::kYawSign);
@@ -396,7 +463,54 @@ bool step(State& s,
             const float vxf = twist.vx_m_s, vyf = twist.vy_m_s;
             twist.vx_m_s   = chassis_def::kSpinTranslateScale * (cc * vxf - ss * vyf);
             twist.vy_m_s   = chassis_def::kSpinTranslateScale * (ss * vxf + cc * vyf);
-            twist.vw_rad_s = chassis_def::kSpinRateRadS;
+
+            // ---- 平移让路，但转速有下限 --------------------------------------
+            // 纯平移时单个轮的线速度 = |vx| + |vy|，换算成轮速要除以轮半径；
+            // 剩下能给自转的轮速再除以 k = (半轴距+半轮距)/轮半径 就是角速度上限。
+            constexpr float kSpinArmRatio =
+                (chassis_def::kHalfWheelbaseM + chassis_def::kHalfTrackM) /
+                chassis_def::kWheelRadiusM;
+            const float trans_v = std::fabs(twist.vx_m_s) + std::fabs(twist.vy_m_s);
+            const float trans_wheel = trans_v / chassis_def::kWheelRadiusM;
+            const float budget = chassis_def::kMaxWheelRadS *
+                                 chassis_def::kSpinWheelBudgetRatio;
+            float spin_cap = (budget - trans_wheel) / kSpinArmRatio;
+            if (spin_cap < 0.0f)
+                spin_cap = 0.0f;
+
+            // 让路顺序：① 先收窄正弦起伏（下限 rate 不动）
+            //           ② 起伏收没了还超预算 → 允许降到 rate 以下
+            //           ③ 但绝不低于 kSpinMinRadS（生存底线）
+            if (has_ripple && g_spin_tuning.wave == chassis_cmd::SpinWave::bias)
+            {
+                float amp_eff = g_spin_tuning.amp_rad_s;
+                const float room = spin_cap - g_spin_tuning.rate_rad_s;
+                if (room <= 0.0f)            amp_eff = 0.0f;      // 一点余量都没有：起伏全撤
+                else if (amp_eff > room)     amp_eff = room;      // 余量不够：按余量收窄
+                omega = g_spin_tuning.rate_rad_s +
+                        0.5f * amp_eff * (1.0f + phase_sin);
+            }
+            if (omega > spin_cap)
+                omega = spin_cap;    // 减少立即生效：打杆要马上有响应
+
+            const float spin_floor =
+                (g_spin_tuning.rate_rad_s < chassis_def::kSpinMinRadS)
+                    ? g_spin_tuning.rate_rad_s
+                    : chassis_def::kSpinMinRadS;
+            if (g_spin_tuning.wave != chassis_cmd::SpinWave::sine && omega < spin_floor)
+                omega = spin_floor;  // 生存底线：宁可让平移被等比缩放
+
+            // 加速才限斜率，避免松手瞬间自转突跳
+            if (omega > g_spin_omega)
+            {
+                const float step_max = chassis_def::kSpinRateSlewRadS2 * dt_s;
+                omega = (omega - g_spin_omega > step_max) ? (g_spin_omega + step_max)
+                                                          : omega;
+            }
+            g_spin_omega   = omega;
+            g_spin_cap_dbg = spin_cap;
+
+            twist.vw_rad_s = omega;
         }
         else
         {
@@ -413,46 +527,88 @@ bool step(State& s,
             s.odo_y += odo.vy_m_s * dt_s;
         }
 
-        // 位置保持（松杆 + S 档）
-        const bool sticks_centred = (twist.vx_m_s == 0.0f) &&
-                                    (twist.vy_m_s == 0.0f) &&
-                                    (twist.vw_rad_s == 0.0f);
-        if (sticks_centred && remote.switch_state == chassis_def::kRemoteYawOnSwitch)
+        // 位置保持（松杆 + S 档）。参考点取"停稳之后"的位置，不是松手瞬间的位置：
+        // 松手后车还会滑一段，若拿松手点当参考它就会一路往回挪。
+        // 注意 sticks_centred 来自原始杆量（本函数上方），不受航向补偿/刹转影响。
+        if (chassis_cmd::posHold() && sticks_centred &&
+            remote.switch_state == chassis_def::kRemoteYawOnSwitch)
         {
+            if (s.pos_hold_arm_ms == 0U)
+                s.pos_hold_arm_ms = (now_ms == 0U) ? 1U : now_ms;   // 开始计时
+
+            if (!s.pos_hold_active &&
+                (now_ms - s.pos_hold_arm_ms) >= chassis_def::kPosHoldSettleMs)
+            {
+                // 除了等够时间，还要确认轮子真的停了才锁参考点，
+                // 否则会把"还在滑行"的位置当成原点。
+                bool still = true;
+                for (std::size_t i = 0; i < std::size(snapshot.speed_rad_s); ++i)
+                {
+                    if (std::fabs(snapshot.speed_rad_s[i]) > 0.5f)
+                    {
+                        still = false;
+                        break;
+                    }
+                }
+                if (still)
+                {
+                    s.pos_hold_active = true;   // 停稳了：此刻的位置才是参考点
+                    s.pos_hold_x = s.odo_x;
+                    s.pos_hold_y = s.odo_y;
+                    log_inf("[poshold] armed at (%.2f, %.2f) m",
+                            static_cast<double>(s.pos_hold_x),
+                            static_cast<double>(s.pos_hold_y));
+                }
+            }
+
             if (!s.pos_hold_active)
             {
-                s.pos_hold_active = true;
-                s.pos_hold_x = s.odo_x;
-                s.pos_hold_y = s.odo_y;
+                // 还在停稳窗口里：只滑行，不做位置修正（避免拿"松手点"当参考往回挪）
             }
-            const float ex = s.pos_hold_x - s.odo_x;
-            const float ey = s.pos_hold_y - s.odo_y;
-            const float dist = std::sqrt(ex * ex + ey * ey);
-            if (dist > 1.5f)
+            else
             {
-                s.pos_hold_active = false;
-                log_wrn("[poshold] released: %.2f m away, gave up",
-                        static_cast<double>(dist));
-            }
-            else if (dist > 0.02f)
-            {
-                constexpr float kKpXY       = 2.0f;
-                constexpr float kMaxHoldMps = 0.30f;
-                constexpr float kHoldDeadMps = 0.05f;
-                float vxc = ex * kKpXY, vyc = ey * kKpXY;
-                if (vxc >  kMaxHoldMps)  vxc =  kMaxHoldMps;
-                if (vxc < -kMaxHoldMps)  vxc = -kMaxHoldMps;
-                if (vyc >  kMaxHoldMps)  vyc =  kMaxHoldMps;
-                if (vyc < -kMaxHoldMps)  vyc = -kMaxHoldMps;
-                if (vxc <  kHoldDeadMps && vxc > -kHoldDeadMps) vxc = 0.0f;
-                if (vyc <  kHoldDeadMps && vyc > -kHoldDeadMps) vyc = 0.0f;
-                twist.vx_m_s += vxc;
-                twist.vy_m_s += vyc;
+                const float ex = s.pos_hold_x - s.odo_x;
+                const float ey = s.pos_hold_y - s.odo_y;
+                const float dist = std::sqrt(ex * ex + ey * ey);
+                if (dist > chassis_def::kPosHoldGiveUpM)
+                {
+                    s.pos_hold_active = false;
+                    s.pos_hold_arm_ms = 0U;
+                    s.pos_hold_correcting = false;
+                    log_wrn("[poshold] released: %.2f m away, gave up",
+                            static_cast<double>(dist));
+                }
+                else
+                {
+                    // 带回差：超过 engage 开始回位，回到 stop 以内停手，避免边界抖动
+                    if (!s.pos_hold_correcting && dist > chassis_def::kPosHoldEngageM)
+                        s.pos_hold_correcting = true;
+                    else if (s.pos_hold_correcting && dist < chassis_def::kPosHoldStopM)
+                        s.pos_hold_correcting = false;
+
+                    if (s.pos_hold_correcting)
+                    {
+                        constexpr float kKpXY        = chassis_def::kPosHoldKpXY;
+                        constexpr float kMaxHoldMps  = chassis_def::kPosHoldMaxMps;
+                        constexpr float kHoldDeadMps = chassis_def::kPosHoldDeadMps;
+                        float vxc = ex * kKpXY, vyc = ey * kKpXY;
+                        if (vxc >  kMaxHoldMps)  vxc =  kMaxHoldMps;
+                        if (vxc < -kMaxHoldMps)  vxc = -kMaxHoldMps;
+                        if (vyc >  kMaxHoldMps)  vyc =  kMaxHoldMps;
+                        if (vyc < -kMaxHoldMps)  vyc = -kMaxHoldMps;
+                        if (vxc <  kHoldDeadMps && vxc > -kHoldDeadMps) vxc = 0.0f;
+                        if (vyc <  kHoldDeadMps && vyc > -kHoldDeadMps) vyc = 0.0f;
+                        twist.vx_m_s += vxc;
+                        twist.vy_m_s += vyc;
+                    }
+                }
             }
         }
         else
         {
             s.pos_hold_active = false;
+            s.pos_hold_arm_ms = 0U;
+            s.pos_hold_correcting = false;
         }
 
         wheel_targets = cornerToWheel(solver.solve(twist));
@@ -535,6 +691,16 @@ bool step(State& s,
 
     // 未处理 → 调用方继续做 speed_rad_s / off 的电机控制
     return false;
+}
+
+float spinOmegaDebug()
+{
+    return g_spin_omega;
+}
+
+float spinCapDebug()
+{
+    return g_spin_cap_dbg;
 }
 
 } // namespace chassis_remote

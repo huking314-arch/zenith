@@ -54,7 +54,8 @@ namespace chassis_def
     // Full-stick translation speed (m/s) and yaw rate (rad/s) while the remote is
     // in a driving position. Keep these low until the wheel directions have been
     // verified on the bench.
-    constexpr float kRemoteMaxLinearMps = 1.0f;
+    // 平移满杆速度：1.0 偏保守（整车负载下推起来"没力气"），提到 1.4。
+    constexpr float kRemoteMaxLinearMps = 1.4f;
     constexpr float kRemoteMaxYawRadS = 2.5f;
 
     // VT13/VT03 switch position that means "safe: motors off". Position 0 is the
@@ -72,9 +73,49 @@ namespace chassis_def
     // 这里给更高的上限让转向跟手感更好。
     constexpr float kKeyboardMaxYawRadS = 5.0f;
 
-    // 小陀螺模式：恒定自转角速度，以及平移降额（旋转+平移易让四轮饱和）
-    constexpr float kSpinRateRadS = 3.0f;
-    constexpr float kSpinTranslateScale = 0.6f;
+    // 小陀螺模式：自转角速度，以及平移降额（旋转+平移易让四轮饱和）
+    //
+    // 轮速余量：纯自转时 |v_wheel| = (kHalfWheelbaseM + kHalfTrackM) / kWheelRadiusM × Ω
+    //           = 0.4 / 0.076 × Ω = 5.26 × Ω
+    //   Ω = 3.0 → 15.8 rad/s（39%）   Ω = 4.5 → 23.7（59%）
+    //   Ω = 5.5 → 28.9 rad/s（72%）   Ω = 6.0 → 31.6（79%）
+    // kMaxWheelRadS = 40，超出时麦轮逆解会整体等比缩放（平移会跟着被压）。
+    //
+    // 这里是 **最慢角速度**（bias 模式的下限，也是 const 模式的值）。
+    // 小陀螺最怕"转慢的那一刻被瞄准"，所以下限必须够快，不能靠幅值往上加。
+    constexpr float kSpinRateRadS = 4.5f;
+
+    // 小陀螺时平移不再固定降额，改为"按轮速预算动态分配"（见下面 kSpinBudget*）：
+    //   没有平移指令 → 自转吃满速度
+    //   有平移指令   → 自动压低自转，把轮速余量让给平移，保证平移瞬时响应
+    // 1.0 = 平移不打折；<1.0 会额外再压平移（旧行为是 0.6）
+    constexpr float kSpinTranslateScale = 1.0f;
+
+    // 平移优先的轮速分配（C5）：平移打杆时自转要**让路**，但不能让到"转太慢被瞄"。
+    // 分配顺序：
+    //   1) 先收窄正弦起伏（下限不变，只把 amp 压小）
+    //   2) 起伏压到 0 还超预算 → 允许自转降到 rate 以下
+    //   3) 但绝不低于 kSpinMinRadS（生存底线，宁可让平移被等比缩放）
+    // budget = kMaxWheelRadS × kSpinWheelBudgetRatio
+    //   自转还能用的轮速 = budget - (|vx| + |vy|) / kWheelRadiusM
+    //   自转上限        = 余量 / ((kHalfWheelbaseM + kHalfTrackM) / kWheelRadiusM)
+    // 满杆平移 1.4 m/s 时余量 21.6 rad/s → 上限 4.10 rad/s，被 4.5 的下限兜住，
+    // 于是四轮需求 42.1 > 40，逆解等比缩放约 5%（平移 1.33 m/s、自转 4.28）。
+    constexpr float kSpinWheelBudgetRatio = 1.0f;
+    // 自转下限（rad/s）：低于它宁可让平移被缩放，也不接受"慢到被瞄"。
+    constexpr float kSpinMinRadS = 4.5f;
+    // 自转加速斜率上限（rad/s²）。减速立即生效（给平移让路要快），加速才限斜率，
+    // 避免松手瞬间转速突跳被当成冲撞。
+    constexpr float kSpinRateSlewRadS2 = 20.0f;
+
+    // 正弦小陀螺（哨兵式"变速旋转"）：
+    //   sine 模式  ω = A·sin(2πft)                      —— 来回摆动，ω 周期性过零（会停住）
+    //   bias 模式  ω = rate + A·(1 + sin(2πft)) / 2     —— 在 [rate, rate+A] 之间起伏，**不过零**
+    // 4.5 + 1.0 → 4.5..5.5 rad/s，峰值轮速 28.9 rad/s（72%），留 11 rad/s 给平移。
+    constexpr float kSpinSineAmpRadS = 1.0f;
+    constexpr float kSpinSineFreqHz  = 0.5f;
+    // 0 = 恒速，1 = 纯正弦摆动，2 = 偏置正弦。Shell: spin_wave const|sine|bias
+    constexpr std::uint8_t kSpinWaveDefault = 2;
 
 
     // 反馈超时：超过这个时间没有收到 C620 回帧就判定该轮掉线。
@@ -140,12 +181,41 @@ namespace chassis_def
     // IMU yaw 与底盘 vw 的符号一致性。若 VOFA+ 里确认方向相反，改 -1.0f。
     constexpr float kYawSign = 1.0f;
 
+    // --------------------------------------------- 松手后的"保持"行为（C5）
+    // 位置保持：松杆（三轴指令恰好为 0）+ S 档时，按里程计把车拉回参考位置。
+    //
+    // 关键改动：参考点取 **停稳之后** 的位置，而不是"松手那一瞬间"的位置。
+    // 松手后车还会滑一点，如果拿松手点当参考，它就会一路往回挪（之前的现象）。
+    // 现在先等 kPosHoldSettleMs，停稳了才把当前位置记为参考点。
+    //
+    // 里程计来自轮速解算，轮子打滑会漂，所以修正参数都取保守值。
+    // 需要临时关掉：poshold off
+    constexpr bool  kPosHoldDefaultOn = true;
+    constexpr std::uint32_t kPosHoldSettleMs = 250;  // 松手后等这么久再锁参考点
+    constexpr float kPosHoldKpXY      = 1.6f;   // 位移误差(m) -> 回位速度(m/s)
+    constexpr float kPosHoldMaxMps    = 0.20f;  // 回位速度上限（慢一点，别像被拽）
+    constexpr float kPosHoldDeadMps   = 0.005f; // 输出死区（只用来压噪声）
+    // 位移门槛带回差：超过 2 cm 开始回位，回到 0.8 cm 以内停手。
+    // 单阈值会在边界上反复启停（看起来像轻微抖动），回差能避免。
+    constexpr float kPosHoldEngageM   = 0.020f; // 开始回位
+    constexpr float kPosHoldStopM     = 0.008f; // 回位结束
+    constexpr float kPosHoldGiveUpM   = 1.5f;   // 偏离超过它放弃回位并重新锁定
+
+    // 速度环积分清理：目标为 0 时每周期清积分。
+    // 不做这件事，松手/停止时残余积分会继续给电流，先冲过头再反向补回来，
+    // 表现为停不稳、甚至反着蹭一下。清掉之后只用 P 项刹车，停得更干脆。
+    constexpr bool  kResetIntegralOnZeroTarget = true;
+
+
     // ------------------------------------------------------------------- loops
     // Velocity loop: rad/s error -> amps. The driver library default (0.5 / 0)
     // saturates at a couple of amps and stalls in gearbox friction; 1.2 / 0.15
     // is the value that was measured to track 2 rad/s on the bench wheel.
-    constexpr float kSpeedKp = 1.20f;
-    constexpr float kSpeedKi = 0.15f;
+    //
+    // 整车负载下 1.2 推起来偏软（"没力气"），提到 1.6 / 0.20。
+    // 在线可调，不用重烧：speed_pid 0 <kp> <ki> <kd>（0 = 四轮一起）
+    constexpr float kSpeedKp = 1.60f;
+    constexpr float kSpeedKi = 0.20f;
     constexpr float kSpeedKd = 0.00f;
     constexpr float kSpeedMaxOutputA = 10.0f;    // output current ceiling
     constexpr float kSpeedIntegralLimit = 5.0f;  // anti-windup clamp
@@ -165,12 +235,20 @@ namespace chassis_def
     constexpr float kCurrentIntegralLimit = 5.0f;
 
     // ------------------------------------------------------------- task timing
-    // Control period in milliseconds. 1 kHz matches the C620 feedback rate.
-    constexpr std::uint32_t kPeriodMs = 1;
-    constexpr float kPeriodS = 0.001f;
+    // 控制/发送周期（SC0）：必须等于 C620 的反馈周期，规定 500 Hz = 2 ms。
+    //
+    // 上下界都由硬件与算法决定，别随手改：
+    //   * 比反馈慢太多 → trackAngle() 的半圈展开会丢圈。满速转子约 9250 rpm 时，
+    //     2 ms 转 0.31 圈（安全），5 ms 就转 0.77 圈（会丢圈）；
+    //   * 比反馈快 → 同一个反馈样本被用两次但 dt 仍按控制周期给，积分按控制频率
+    //     累积、反馈却只更新一半频率，等效 Ki 翻倍（速度环会超调/振荡）。
+    constexpr std::uint32_t kPeriodTicks = 2; // FreeRTOS tick = 1 ms
+    constexpr std::uint32_t kPeriodMs    = kPeriodTicks;
+    constexpr float         kPeriodS     = static_cast<float>(kPeriodMs) * 0.001f;
+    constexpr float         kControlHz   = 1000.0f / static_cast<float>(kPeriodMs);
 
     // Measurements above this are treated as a stall (logging blocked the loop)
-    // and the nominal period is used instead.
+    // and the nominal period is used instead. 标称 2 ms，20 ms 是 10 倍余量。
     constexpr float kMaxDtS = 0.020f;
 
     // One console line per second while a shell request is active.

@@ -206,6 +206,11 @@ void DjiM3508Motor::updateControl(float dt_s) {
     setCurrentA(command_a);
 }
 
+void DjiM3508Motor::resetControl() {
+    m_velocity_pid.reset();
+    m_current_pid.reset();
+}
+
 bool DjiM3508Motor::flushGroup(FDCAN_HandleTypeDef* handle, uint32_t tx_std_id) {
     auto* group = groupFor(handle, tx_std_id);
     if (!group) return false;

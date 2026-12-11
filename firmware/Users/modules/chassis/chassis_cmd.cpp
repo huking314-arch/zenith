@@ -319,6 +319,10 @@ namespace chassis_cmd
     namespace
     {
         std::atomic<bool> g_wheel_hold{false};
+        // 位置保持（松手回位）：默认由 chassis_def::kPosHoldDefaultOn 决定
+        std::atomic<bool> g_pos_hold{chassis_def::kPosHoldDefaultOn};
+        // 航向补偿是否跟随档位（S 档开）。关掉后由 yaw_switch 手动决定。
+        std::atomic<bool> g_yaw_follow{true};
     }
 
     void setWheelHold(bool on)
@@ -329,5 +333,50 @@ namespace chassis_cmd
     bool wheelHold()
     {
         return g_wheel_hold.load(std::memory_order_relaxed);
+    }
+
+    void setPosHold(bool on)
+    {
+        g_pos_hold.store(on, std::memory_order_relaxed);
+    }
+
+    bool posHold()
+    {
+        return g_pos_hold.load(std::memory_order_relaxed);
+    }
+
+    void setYawFollow(bool on)
+    {
+        g_yaw_follow.store(on, std::memory_order_relaxed);
+    }
+
+    bool yawFollow()
+    {
+        return g_yaw_follow.load(std::memory_order_relaxed);
+    }
+
+    namespace
+    {
+        SpinTuning        g_spin{};
+        std::atomic<bool> g_spin_pending{false};
+    }
+
+    void setSpin(const SpinTuning& tuning)
+    {
+        g_spin = tuning;
+        g_spin_pending.store(true, std::memory_order_release);
+    }
+
+    bool takeSpin(SpinTuning& tuning)
+    {
+        if (!g_spin_pending.exchange(false, std::memory_order_acquire))
+            return false;
+        tuning = g_spin;
+        return true;
+    }
+
+    SpinTuning spin()
+    {
+        return g_spin;
     }
 }

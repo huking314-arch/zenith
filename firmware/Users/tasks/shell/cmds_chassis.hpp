@@ -31,5 +31,14 @@ void cmd_yaw_pid(float kp, float kd);
 void cmd_yaw_limit(float max_comp, float deadband);
 void cmd_onwall(float deg, float time_s);
 void cmd_wheelhold(std::string_view arg);
+// 松手位置保持开关（默认开）：poshold on|off
+void cmd_poshold(std::string_view arg);
+// 航向补偿是否跟随档位（默认开）：yaw_follow on|off
+void cmd_yaw_follow(std::string_view arg);
+// 小陀螺：spin 显示 / spin_wave const|sine|bias / spin_rate <rad_s> / spin_sine <amp> <freq_hz>
+void cmd_spin();
+void cmd_spin_wave(std::string_view arg);
+void cmd_spin_rate(float rad_s);
+void cmd_spin_sine(float amp, float freq);
 
 } // namespace shell_chassis

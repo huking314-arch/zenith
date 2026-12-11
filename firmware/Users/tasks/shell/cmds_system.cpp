@@ -97,6 +97,29 @@ namespace shell_system
         }
     }
 
+    // SC0：先清零统计，再等 1 s，读到的计数就是「每秒帧率」，
+    // 正好对应验收判据（tx≈500/s、rx≈2000/s、tx_fail==0）
+    void cmd_can_rate()
+    {
+        FDCAN_HandleTypeDef* buses[] = {&hfdcan1, &hfdcan2, &hfdcan3};
+        for (auto* bus : buses)
+            (void)motor::MotorBase::snapshotCanBusDiag(bus, true);
+
+        osDelay(1000U);
+
+        unsigned number = 0;
+        log_inf("CAN 速率（清零后 1 s 计数 = 帧/秒）:");
+        for (auto* bus : buses)
+        {
+            const auto d = motor::MotorBase::snapshotCanBusDiag(bus);
+            log_inf("  FDCAN%u tx=%" PRIu32 "/s rx=%" PRIu32 "/s unk=%" PRIu32
+                    "/s tx_fail=%" PRIu32 " bus_off=%" PRIu32 " tec=%" PRIu32 " rec=%" PRIu32,
+                    ++number,
+                    d.tx_ok, d.rx_msg, d.rx_unknown,
+                    d.tx_fail, d.bus_off, d.tx_error_cnt, d.rx_error_cnt);
+        }
+    }
+
     void cmd_power_status()
     {
         log_inf("PMOS enable: 24V_1=%d 24V_2=%d 5V=%d",

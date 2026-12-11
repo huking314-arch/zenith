@@ -28,6 +28,7 @@ namespace
         windshell::make_command<cmd_sys_info>   ("info",         "info"),
         windshell::make_command<cmd_imu>         ("imu",          "imu"),
         windshell::make_command<cmd_can_diag>    ("can_diag",     "can_diag"),
+        windshell::make_command<cmd_can_rate>    ("can_rate",     "can_rate  (reset counters, measure 1 s)"),
         windshell::make_command<cmd_power_status>("power_status", "power_status"),
         windshell::make_command<cmd_send_buzzer> ("buzzer",       "buzzer <tone> <times> <duration_ms>"),
         windshell::make_command<cmd_flash_test>  ("flash_test",   "flash_test (erases sector 0x007FE000)"),
@@ -70,6 +71,13 @@ namespace
         // 特殊动作
         windshell::make_command<cmd_onwall>       ("onwall",       "onwall [deg] [time_s]"),
         windshell::make_command<cmd_wheelhold>    ("wheelhold",    "wheelhold on|off"),
+        windshell::make_command<cmd_poshold>      ("poshold",      "poshold on|off  (hold position when sticks centred)"),
+        windshell::make_command<cmd_yaw_follow>   ("yaw_follow",   "yaw_follow on|off  (heading hold follows the S switch)"),
+        // 小陀螺波形
+        windshell::make_command<cmd_spin>         ("spin",         "spin  (show spin waveform state)"),
+        windshell::make_command<cmd_spin_wave>    ("spin_wave",    "spin_wave const|sine|bias"),
+        windshell::make_command<cmd_spin_rate>    ("spin_rate",    "spin_rate <rad_per_s>"),
+        windshell::make_command<cmd_spin_sine>    ("spin_sine",    "spin_sine <amp_rad_s> <freq_hz>"),
         // ---- 机械臂组在此行下方追加 cmd 条目 ----
     };
 
