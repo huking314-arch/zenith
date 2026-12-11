@@ -72,8 +72,7 @@ extern "C" void StartChassisTask(void*)
     std::uint32_t next_log_ms = 0;
     bool estop_logged = false;
 
-    // SC0：固定节拍。按绝对 tick 累加，避免 osDelay 的累积漂移；
-    // 落后超过一拍时重新对齐，绝不追赶（追赶会连续产生短周期，把 dt 打乱）。
+    // 固定节拍：按绝对 tick 累加防漂移，落后一拍重新对齐、不追赶（追赶会打乱 dt）
     std::uint32_t next_tick = osKernelGetTickCount() + chassis_def::kPeriodTicks;
     const auto frame_sync = [&next_tick]
     {
@@ -83,7 +82,7 @@ extern "C" void StartChassisTask(void*)
         osDelayUntil(next_tick);
     };
 
-    // SC0：反馈频率观测（1 s 窗口）与控制周期实测，供 `chassis` 命令验收。
+    // 验收用观测：1 s 窗口统计反馈频率，DWT 统计控制周期
     std::uint32_t                rx_hz_window_ms = osKernelGetTickCount();
     std::array<std::uint32_t, 4> rx_count_prev{};
     std::array<std::uint16_t, 4> feedback_hz{};
@@ -111,7 +110,7 @@ extern "C" void StartChassisTask(void*)
                 snapshot.online_mask |= 1U << i;
         }
 
-        // SC0：1 s 窗口统计每轮实测反馈频率（验收判据，不阻塞、不占额外任务）
+        // 每轮实测反馈频率（1 s 窗口）
         const std::uint32_t rx_window_elapsed = now_ms - rx_hz_window_ms;
         if (rx_window_elapsed >= 1000U)
         {
@@ -126,7 +125,7 @@ extern "C" void StartChassisTask(void*)
         }
         snapshot.feedback_hz = feedback_hz;
 
-        // SC0：控制周期实测（一阶低通，α=0.05 ≈ 20 个周期的时间常数）
+        // 控制周期实测（一阶低通，α=0.05）
         dt_ms_avg        += 0.05f * (dt_s * 1000.0f - dt_ms_avg);
         snapshot.dt_ms    = dt_ms_avg;
         snapshot.loop_hz  = static_cast<std::uint16_t>(1000.0f / dt_ms_avg);
@@ -267,8 +266,7 @@ extern "C" void StartChassisTask(void*)
             {
                 wheel.enable();
                 const float cmd = speedWithDeadband(wheel_targets[i]);
-                // 目标为 0 时每周期清速度环积分：只用 P 项刹车，停得干脆，
-                // 不会因为残余积分先冲过头再反着补回来
+                // 目标为 0 时清积分，避免残余积分先冲过头再反向补（停不稳）
                 if (chassis_def::kResetIntegralOnZeroTarget && cmd == 0.0f)
                     wheel.resetControl();
                 wheel.setSpeedRadPerSec(cmd);

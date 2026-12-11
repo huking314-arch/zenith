@@ -97,8 +97,7 @@ namespace shell_system
         }
     }
 
-    // SC0：先清零统计，再等 1 s，读到的计数就是「每秒帧率」，
-    // 正好对应验收判据（tx≈500/s、rx≈2000/s、tx_fail==0）
+    // 清零后等 1 s，读到的计数就是帧率
     void cmd_can_rate()
     {
         FDCAN_HandleTypeDef* buses[] = {&hfdcan1, &hfdcan2, &hfdcan3};

@@ -404,9 +404,8 @@ bool step(State& s,
             .vw_rad_s = -remote.lx * chassis_def::kRemoteMaxYawRadS,
         };
 
-        // 操作手是否真的在给指令：必须在 applyYaw / 刹转 / 小陀螺之前判断。
-        // 用补偿后的 twist 判断会让"车头偏了一点、补偿输出非零"直接关掉位置保持，
-        // 参考点也跟着丢，于是被踢歪之后永远回不到原位。
+        // 是否在给指令，必须在 applyYaw 之前判断：用补偿后的 twist 会让航向补偿
+        // 一输出 vw≠0 就把位置保持打断、参考点丢失。
         const bool sticks_centred = (twist.vx_m_s == 0.0f) &&
                                     (twist.vy_m_s == 0.0f) &&
                                     (twist.vw_rad_s == 0.0f);
@@ -415,7 +414,7 @@ bool step(State& s,
         {
             s.pos_hold_active = false;
 
-            // 波形参数：shell 改完立即生效（takeSpin 只返回一次）
+            // shell 改完立即生效（takeSpin 只返回一次）
             if (!g_spin_tuning_init)
             {
                 g_spin_tuning      = chassis_cmd::spin();
@@ -449,7 +448,7 @@ bool step(State& s,
                 }
                 else
                 {
-                    // 偏置正弦：在 [rate, rate + amp] 之间起伏，下限就是 rate
+                    // bias：在 [rate, rate+amp] 起伏，下限即 rate
                     omega = g_spin_tuning.rate_rad_s +
                             0.5f * g_spin_tuning.amp_rad_s * (1.0f + phase_sin);
                 }
@@ -464,9 +463,8 @@ bool step(State& s,
             twist.vx_m_s   = chassis_def::kSpinTranslateScale * (cc * vxf - ss * vyf);
             twist.vy_m_s   = chassis_def::kSpinTranslateScale * (ss * vxf + cc * vyf);
 
-            // ---- 平移让路，但转速有下限 --------------------------------------
-            // 纯平移时单个轮的线速度 = |vx| + |vy|，换算成轮速要除以轮半径；
-            // 剩下能给自转的轮速再除以 k = (半轴距+半轮距)/轮半径 就是角速度上限。
+            // ---- 平移让路，但转速有下限 ----
+            // 平移需求轮速 = (|vx|+|vy|)/r，余量 / k 就是自转上限（k = 臂长/轮半径）
             constexpr float kSpinArmRatio =
                 (chassis_def::kHalfWheelbaseM + chassis_def::kHalfTrackM) /
                 chassis_def::kWheelRadiusM;
@@ -478,9 +476,7 @@ bool step(State& s,
             if (spin_cap < 0.0f)
                 spin_cap = 0.0f;
 
-            // 让路顺序：① 先收窄正弦起伏（下限 rate 不动）
-            //           ② 起伏收没了还超预算 → 允许降到 rate 以下
-            //           ③ 但绝不低于 kSpinMinRadS（生存底线）
+            // 让路顺序：先收窄起伏 → 再降速 → 不低于 kSpinMinRadS
             if (has_ripple && g_spin_tuning.wave == chassis_cmd::SpinWave::bias)
             {
                 float amp_eff = g_spin_tuning.amp_rad_s;
@@ -500,7 +496,7 @@ bool step(State& s,
             if (g_spin_tuning.wave != chassis_cmd::SpinWave::sine && omega < spin_floor)
                 omega = spin_floor;  // 生存底线：宁可让平移被等比缩放
 
-            // 加速才限斜率，避免松手瞬间自转突跳
+            // 只限加速，避免松手瞬间突跳
             if (omega > g_spin_omega)
             {
                 const float step_max = chassis_def::kSpinRateSlewRadS2 * dt_s;
@@ -527,9 +523,7 @@ bool step(State& s,
             s.odo_y += odo.vy_m_s * dt_s;
         }
 
-        // 位置保持（松杆 + S 档）。参考点取"停稳之后"的位置，不是松手瞬间的位置：
-        // 松手后车还会滑一段，若拿松手点当参考它就会一路往回挪。
-        // 注意 sticks_centred 来自原始杆量（本函数上方），不受航向补偿/刹转影响。
+        // 位置保持（松杆 + S 档）。参考点取停稳之后的位置，不是松手瞬间的位置。
         if (chassis_cmd::posHold() && sticks_centred &&
             remote.switch_state == chassis_def::kRemoteYawOnSwitch)
         {
@@ -539,8 +533,7 @@ bool step(State& s,
             if (!s.pos_hold_active &&
                 (now_ms - s.pos_hold_arm_ms) >= chassis_def::kPosHoldSettleMs)
             {
-                // 除了等够时间，还要确认轮子真的停了才锁参考点，
-                // 否则会把"还在滑行"的位置当成原点。
+                // 还要确认轮子真的停了，否则会把滑行中的位置当成原点
                 bool still = true;
                 for (std::size_t i = 0; i < std::size(snapshot.speed_rad_s); ++i)
                 {
@@ -563,7 +556,7 @@ bool step(State& s,
 
             if (!s.pos_hold_active)
             {
-                // 还在停稳窗口里：只滑行，不做位置修正（避免拿"松手点"当参考往回挪）
+                // 停稳窗口内只滑行，不做修正
             }
             else
             {
@@ -580,7 +573,7 @@ bool step(State& s,
                 }
                 else
                 {
-                    // 带回差：超过 engage 开始回位，回到 stop 以内停手，避免边界抖动
+                    // 回差：超过 engage 开始，回到 stop 以内停手
                     if (!s.pos_hold_correcting && dist > chassis_def::kPosHoldEngageM)
                         s.pos_hold_correcting = true;
                     else if (s.pos_hold_correcting && dist < chassis_def::kPosHoldStopM)

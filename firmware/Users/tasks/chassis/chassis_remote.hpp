@@ -33,9 +33,9 @@ struct State
     float wheel_hold_angle[4]  = {};
     // 位置保持 + 里程计
     bool  pos_hold_active = false;
-    // 回位动作是否正在进行（带回差：超过 engage 开始，回到 stop 以内停止）
+    // 回位进行中（带回差）
     bool  pos_hold_correcting = false;
-    // 松手后开始计时的时刻（0 = 不在计时）。停稳 kPosHoldSettleMs 之后才锁参考点。
+    // 停稳计时起点（0 = 未计时），到时才锁参考点
     std::uint32_t pos_hold_arm_ms = 0;
     float pos_hold_x      = 0.0f;
     float pos_hold_y      = 0.0f;
@@ -77,8 +77,7 @@ bool step(State& s,
           WheelSpeeds&   wheel_targets,
           bool&          drive_all);
 
-/// 小陀螺本周期实际下发的自转角速度（rad/s）与轮速预算算出的上限（rad/s）。
-/// 仅供 chassis 命令做验收显示，不参与控制。
+/// 小陀螺实际自转角速度与轮速预算上限（rad/s），仅供 chassis 显示
 [[nodiscard]] float spinOmegaDebug();
 [[nodiscard]] float spinCapDebug();
 

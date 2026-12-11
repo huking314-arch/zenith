@@ -319,7 +319,7 @@ namespace chassis_cmd
     namespace
     {
         std::atomic<bool> g_wheel_hold{false};
-        // 位置保持（松手回位）：默认由 chassis_def::kPosHoldDefaultOn 决定
+        // 默认值来自 chassis_def::kPosHoldDefaultOn
         std::atomic<bool> g_pos_hold{chassis_def::kPosHoldDefaultOn};
         // 航向补偿是否跟随档位（S 档开）。关掉后由 yaw_switch 手动决定。
         std::atomic<bool> g_yaw_follow{true};

@@ -31,7 +31,7 @@ void cmd_yaw_pid(float kp, float kd);
 void cmd_yaw_limit(float max_comp, float deadband);
 void cmd_onwall(float deg, float time_s);
 void cmd_wheelhold(std::string_view arg);
-// 松手位置保持开关（默认开）：poshold on|off
+// 位置保持（默认开）：poshold on|off
 void cmd_poshold(std::string_view arg);
 // 航向补偿是否跟随档位（默认开）：yaw_follow on|off
 void cmd_yaw_follow(std::string_view arg);

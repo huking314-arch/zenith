@@ -69,8 +69,7 @@ public:
 
     void updateControl(float dt_s);
 
-    // 清掉速度环/电流环内部状态（积分项、上一次误差）。
-    // 用于「目标为 0 且已经停住」时清除残余积分，避免松手后残余电流推着车蠕动。
+    // 清速度环/电流环内部状态（积分、上次误差），用于目标为 0 时防残余蠕动
     void resetControl();
 
     static bool flushGroup(FDCAN_HandleTypeDef* handle, uint32_t tx_std_id);

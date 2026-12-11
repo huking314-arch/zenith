@@ -138,18 +138,16 @@ namespace chassis_cmd
     void setWheelHold(bool on);
     [[nodiscard]] bool wheelHold();
 
-    // 松手位置保持开关（C5）：外壳命令 poshold on|off 写，底盘任务读。
-    // 关闭时松手不会按里程计回位，车只受速度环影响。
+    // 位置保持开关（poshold on|off）
     void setPosHold(bool on);
     [[nodiscard]] bool posHold();
 
-    // 航向补偿是否跟随档位（默认 ON = 只有 S 档自动开启）。
-    // 关掉之后档位不再覆盖，由 yaw_switch on|off 手动决定，任意档位都能用。
+    // 航向补偿是否跟随档位（默认 ON：只有 S 档自动开）。关掉后由 yaw_switch 决定
     void setYawFollow(bool on);
     [[nodiscard]] bool yawFollow();
 
-    // ------------------------------------------------- 小陀螺波形（C5）
-    // 0 = 恒速，1 = 纯正弦摆动（ω 过零），2 = 偏置正弦（始终同向，速度快慢交替）
+    // ------------------------------------------------- 小陀螺波形
+    // 0 恒速 / 1 纯正弦（ω 过零）/ 2 偏置正弦（不过零）
     enum class SpinWave : std::uint8_t
     {
         constant = 0,
