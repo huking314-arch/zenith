@@ -15,6 +15,8 @@ namespace {
 struct Entry {
     uint16_t id;
     MotorBase* motor;
+    MotorBase::RxCallback callback;
+    void* context;
 };
 
 constexpr uint32_t no_sample = std::numeric_limits<uint32_t>::max();
@@ -26,6 +28,18 @@ struct Bus {
     uint16_t filter_min{}, filter_max{};
     CanBusDiag diag{.tx_free_min = no_sample};
     std::atomic<uint32_t> failed_id{no_sample};
+    // 总线上是否曾经收到过帧，仅作为诊断观测。不能用它阻止发送：
+    // 某些设备必须先收到主控帧才会开始反馈，发送和接收不能互相等待。
+    std::atomic<bool> rx_seen{false};
+    // 发送保护窗口：这个时刻之前一律不发帧（覆盖 0x200/0x1FF/0x001 等所有帧）。
+    // 冷启动时 C620 还没上电，发出去没人 ACK，每帧都会产生错误帧把 TEC 顶到
+    // bus-off；bus-off 恢复后同样要重新等待，否则立刻又撞回去。
+    std::atomic<uint32_t> tx_ready_at_ms{0};
+    // 连续 bus-off 重启计数，用于指数退避（1x/2x/4x/8x，封顶 5 s）。
+    std::atomic<uint32_t> restart_count{0};
+    // 基础保护时长（ms）。收到任意一帧反馈会提前解除。
+    static constexpr uint32_t kTxGuardBaseMs = 500;
+    static constexpr uint32_t kTxGuardMaxMs  = 5000;
 
     auto find(uint32_t id) {
         return std::lower_bound(entries.begin(), entries.begin() + count, id,
@@ -87,9 +101,41 @@ MotorBase::MotorBase(FDCAN_HandleTypeDef* handle, uint32_t tx_id, uint32_t rx_id
     auto pos = bus->find(rx_id);
     if (end == bus->entries.end() || (pos != end && pos->id == rx_id)) return;
     std::move_backward(pos, end, end + 1);
-    *pos = {static_cast<uint16_t>(rx_id), this};
+    *pos = {static_cast<uint16_t>(rx_id), this, nullptr, nullptr};
     ++bus->count;
     m_can_handle = handle;
+}
+
+bool MotorBase::registerRxCallback(FDCAN_HandleTypeDef* handle, uint32_t rx_std_id,
+                                   RxCallback callback, void* callback_context) {
+    auto* bus = context(handle);
+    if (!bus || !callback || rx_std_id > 0x7FFU) return false;
+    // 滤波器在 initBus 里按当时的 ID 集合固化，之后注册的收不到帧，直接拒绝
+    if (bus->bus_inited) return false;
+    detail::IrqGuard guard;
+    auto end = bus->entries.begin() + bus->count;
+    auto pos = bus->find(rx_std_id);
+    if (end == bus->entries.end() || (pos != end && pos->id == rx_std_id)) return false;
+    std::move_backward(pos, end, end + 1);
+    *pos = {static_cast<uint16_t>(rx_std_id), nullptr, callback, callback_context};
+    ++bus->count;
+    return true;
+}
+
+bool MotorBase::unregisterRxCallback(FDCAN_HandleTypeDef* handle, uint32_t rx_std_id,
+                                     RxCallback callback, void* callback_context) {
+    auto* bus = context(handle);
+    if (!bus || !callback) return false;
+    if (bus->bus_inited) return false;   // 改表也改不了已经配好的滤波器
+    detail::IrqGuard guard;
+    auto pos = bus->find(rx_std_id);
+    auto end = bus->entries.begin() + bus->count;
+    if (pos == end || pos->id != rx_std_id || pos->motor ||
+        pos->callback != callback || pos->context != callback_context)
+        return false;
+    std::move(pos + 1, end, pos);
+    bus->entries[--bus->count] = {};
+    return true;
 }
 
 MotorBase::~MotorBase() {
@@ -111,6 +157,62 @@ uint32_t MotorBase::registeredCount(FDCAN_HandleTypeDef* handle) {
     auto* bus = context(handle);
     detail::IrqGuard guard;
     return bus ? bus->count : 0;
+}
+
+uint32_t MotorBase::registeredMotorCount(FDCAN_HandleTypeDef* handle) {
+    auto* bus = context(handle);
+    if (!bus) return 0;
+    detail::IrqGuard guard;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < bus->count; ++i)
+        if (bus->entries[i].motor) ++n;
+    return n;
+}
+
+uint32_t MotorBase::registeredCallbackCount(FDCAN_HandleTypeDef* handle) {
+    auto* bus = context(handle);
+    if (!bus) return 0;
+    detail::IrqGuard guard;
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < bus->count; ++i)
+        if (!bus->entries[i].motor && bus->entries[i].callback) ++n;
+    return n;
+}
+
+bool MotorBase::rxSeen(FDCAN_HandleTypeDef* handle) {
+    auto* bus = context(handle);
+    return bus && bus->rx_seen.load(std::memory_order_relaxed);
+}
+
+void MotorBase::armTxGuard(FDCAN_HandleTypeDef* handle, uint32_t guard_ms) {
+    auto* bus = context(handle);
+    if (!bus) return;
+    if (guard_ms > Bus::kTxGuardMaxMs) guard_ms = Bus::kTxGuardMaxMs;
+    bus->tx_ready_at_ms.store(HAL_GetTick() + guard_ms, std::memory_order_relaxed);
+}
+
+uint32_t MotorBase::armTxGuardAfterRestart(FDCAN_HandleTypeDef* handle, uint32_t base_ms) {
+    auto* bus = context(handle);
+    if (!bus) return 0;
+    if (base_ms == 0) base_ms = Bus::kTxGuardBaseMs;
+
+    // 1x / 2x / 4x / 8x，封顶 kTxGuardMaxMs。
+    const uint32_t n     = bus->restart_count.fetch_add(1U, std::memory_order_relaxed);
+    const uint32_t shift = (n > 3U) ? 3U : n;
+    uint32_t guard = base_ms << shift;
+    if (guard > Bus::kTxGuardMaxMs) guard = Bus::kTxGuardMaxMs;
+
+    bus->tx_ready_at_ms.store(HAL_GetTick() + guard, std::memory_order_relaxed);
+    return guard;
+}
+
+uint32_t MotorBase::txGuardLeftMs(FDCAN_HandleTypeDef* handle) {
+    auto* bus = context(handle);
+    if (!bus) return 0;
+    const uint32_t ready_at = bus->tx_ready_at_ms.load(std::memory_order_relaxed);
+    if (ready_at == 0) return 0;
+    const int32_t left = static_cast<int32_t>(ready_at - HAL_GetTick());
+    return (left > 0) ? static_cast<uint32_t>(left) : 0U;
 }
 
 bool MotorBase::initBus(FDCAN_HandleTypeDef* hfdcan) {
@@ -137,6 +239,11 @@ bool MotorBase::initBus(FDCAN_HandleTypeDef* hfdcan) {
     bus->filter_min = first;
     bus->filter_max = last;
     bus->bus_inited = true;
+    // 冷启动保护：电调还没上电时不发帧，避免无人 ACK 把 TEC 顶到 bus-off。
+    // 收到第一帧反馈会提前解除（热重启几乎无延迟）。
+    bus->restart_count.store(0, std::memory_order_relaxed);
+    bus->tx_ready_at_ms.store(HAL_GetTick() + Bus::kTxGuardBaseMs,
+                              std::memory_order_relaxed);
     startFailureReporter();
     return true;
 }
@@ -225,6 +332,11 @@ ITCM_FUNC void MotorBase::dispatchFromIsr(FDCAN_HandleTypeDef* hfdcan, uint32_t 
         d.rx_fifo0_fill_max = std::max(d.rx_fifo0_fill_max, fill);
         if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &rx, data) != HAL_OK) break;
         ++d.rx_msg;
+        bus->rx_seen.store(true, std::memory_order_relaxed);
+        // 收到帧说明总线上有活节点（能发成功就说明 ACK 正常）：
+        // 提前解除发送保护，并把 bus-off 退避计数清零。
+        bus->tx_ready_at_ms.store(0, std::memory_order_relaxed);
+        bus->restart_count.store(0, std::memory_order_relaxed);
         if (rx.IdType != FDCAN_STANDARD_ID || rx.RxFrameType != FDCAN_DATA_FRAME ||
             rx.FDFormat != FDCAN_CLASSIC_CAN) {
             ++d.rx_nonstd;
@@ -235,13 +347,24 @@ ITCM_FUNC void MotorBase::dispatchFromIsr(FDCAN_HandleTypeDef* hfdcan, uint32_t 
             ++d.rx_unknown;
             continue;
         }
-        pos->motor->onCanRx(data, std::min(rx.DataLength, uint32_t{8}));
+        const auto len = std::min(rx.DataLength, uint32_t{8});
+        if (pos->motor)
+            pos->motor->onCanRx(data, len);
+        else if (pos->callback)
+            pos->callback(pos->context, data, len);
     }
 }
 
 ITCM_FUNC bool MotorBase::sendClassicFrame(FDCAN_HandleTypeDef* handle, uint32_t std_id,
                                            const uint8_t* data, uint32_t len) {
-    if (!context(handle)) return false;
+    auto* bus = context(handle);
+    if (!bus) return false;
+    // 冷启动 / bus-off 恢复后的保护窗口内一律不发（含 0x001 等非电机帧）：
+    // 电调还没上电时发帧无人 ACK，会产生错误帧把 TEC 顶到 bus-off。
+    // 静默返回，不计 tx_fail、不打印，避免把日志刷爆。
+    const uint32_t ready_at = bus->tx_ready_at_ms.load(std::memory_order_relaxed);
+    if (ready_at != 0U && static_cast<int32_t>(HAL_GetTick() - ready_at) < 0)
+        return false;
     bool ok = false;
     if (data && len <= 8U && std_id <= 0x7FFU && __HAL_RCC_FDCAN_IS_CLK_ENABLED() &&
         handle->State != HAL_FDCAN_STATE_ERROR && !(handle->Instance->PSR & FDCAN_PSR_BO)) {
