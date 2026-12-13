@@ -169,6 +169,11 @@ namespace chassis_def
 
     // 目标为 0 时每周期清速度环积分：否则残余积分会先冲过头再反向补，停不稳
     constexpr bool kResetIntegralOnZeroTarget = true;
+    // 但"清积分"不能等于"断电流"：目标为 0 时若车还在滑行，仍要让速度环出
+    // 反向电流去制动，否则松杆后靠摩擦慢慢停，会明显滑出去一段。
+    // 只有转速低于 kStopSpeedRadS 才真正断电并清积分。
+    constexpr float kStopSpeedRadS   = 0.60f;   // 输出轴 rad/s，低于此认为已停住
+    constexpr float kBrakeCurrentA   = 6.00f;   // 制动电流上限（A），C620 最大 20 A
 
 
     // ------------------------------------------------------------------- loops

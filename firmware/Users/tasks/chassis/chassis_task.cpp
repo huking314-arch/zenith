@@ -16,6 +16,7 @@
 #include "logging.h"
 #include "state.hpp"
 #include "supercap.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -292,7 +293,16 @@ extern "C" void StartChassisTask(void*)
         // 功率观测量：每周期都发布，否则没推杆时 cap_pwr_stat 会读到全零
         // （state 默认值），并显示成 "P_target=0 / age=开机时长" 的假数据。
         PowerLimitState pls{};
-        pls.p_target_w   = supercap::effectivePTarget();
+        // Slew the local target so switching the boost gear cannot create a
+        // one-cycle jump in the current limiter or in the speed-loop demand.
+        static float p_target_slew_w = 60.0f;
+        const float requested_p_target = supercap::effectivePTarget();
+        constexpr float kTargetSlewWPerS = 300.0f;
+        const float max_step = kTargetSlewWPerS * std::max(dt_s, 0.0f);
+        p_target_slew_w += std::clamp(requested_p_target - p_target_slew_w,
+                                     -max_step, max_step);
+        const float p_target_now = std::max(0.0f, p_target_slew_w);
+        pls.p_target_w   = p_target_now;
         pls.p_ref_w      = static_cast<float>(supercap::powerLimit());
         pls.boost_eff_w  = supercap::effectiveBoostW();
         pls.energy_pct   = static_cast<float>(state::get<SuperCapState>().energy_pct);
@@ -300,15 +310,10 @@ extern "C" void StartChassisTask(void*)
         pls.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
 
         // drive_all 分支：遥控/小陀螺，走功率限制器。
+        static bool last_was_limited = false;
         // 其余分支（Shell 单轮命令）直接写电流/速度，不走限制器（调试用途，不限功）。
         if (drive_all)
         {
-            // 功率限制器的 anti-windup 靠 PID 的输出/积分钳位实现：
-            //   • 上一帧**限幅了** → 钳位保持收紧状态，本帧 PID 不会继续积分；
-            //   • 上一帧**没限幅** → 先恢复基准，本帧 PID 全量出力（不会因为
-            //     曾经被钳到 0 而永久出不了力）。
-            static bool last_was_limited = false;
-
             // 1. 对 4 轮运行速度 PID，只算电流、不写槽。
             std::array<float, 4> cmd_a{};
             std::array<float, 4> rotor_rpm{};
@@ -321,6 +326,17 @@ extern "C" void StartChassisTask(void*)
                 rotor_rpm[i] = static_cast<float>(wheel.extendedFeedback().rotor_rpm);
                 if (chassis_def::kResetIntegralOnZeroTarget && cmd == 0.0f)
                 {
+                    // 目标为 0 但车还在动：让速度环出反向电流制动，不能直接断电，
+                    // 否则松杆后靠地面摩擦慢慢停，会滑出去一段距离。
+                    const float measured = wheel.feedback().speed_rad_s;
+                    if (std::fabs(measured) > chassis_def::kStopSpeedRadS)
+                    {
+                        wheel.setSpeedRadPerSec(0.0f);
+                        wheel.applyVelocityCap(chassis_def::kBrakeCurrentA);
+                        cmd_a[i] = wheel.computeCurrentA(dt_s, false);
+                        continue;
+                    }
+                    // 已经基本停住：清积分 + 断电流，避免残余积分带来的蠕动
                     wheel.resetControl();
                     wheel.applyVelocityCap(-1.0f);   // 恢复基准
                     cmd_a[i] = 0.0f;
@@ -329,7 +345,7 @@ extern "C" void StartChassisTask(void*)
                 wheel.setSpeedRadPerSec(cmd);
                 if (!last_was_limited)
                     wheel.applyVelocityCap(-1.0f);   // 解除上周期收紧的钳位
-                cmd_a[i] = wheel.computeCurrentA(dt_s);
+                cmd_a[i] = wheel.computeCurrentA(dt_s, last_was_limited);
             }
 
             // 2. 把安培换算成 C620 raw，送进功率限制器。
@@ -338,7 +354,7 @@ extern "C" void StartChassisTask(void*)
             for (std::size_t i = 0; i < 4; ++i)
                 cmd_raw[i] = cmd_a[i] * kInv;
 
-            const float p_target = supercap::effectivePTarget();
+            const float p_target = p_target_now;
             const auto lim = power_limiter.limit(cmd_raw, rotor_rpm, p_target);
 
             // 3. 写回槽位；限幅时把 PID 钳位收紧到本帧允许值，供下一帧使用。
@@ -350,6 +366,9 @@ extern "C" void StartChassisTask(void*)
                 wheels[i].commitCurrentA(limited_a);
             }
             last_was_limited = lim.was_limited;
+            if (!last_was_limited)
+                for (auto& wheel : wheels)
+                    wheel.applyVelocityCap(-1.0f);
 
             // 4. 填入功率观测量（发布统一放在 if/else 之后）。
             pls.p_target_w       = p_target;
@@ -363,6 +382,7 @@ extern "C" void StartChassisTask(void*)
         else
         {
             // Shell 单轮命令路径：不走功率限制器。
+            last_was_limited = false;
             for (std::size_t i = 0; i < std::size(wheels); ++i)
             {
                 auto& wheel = wheels[i];

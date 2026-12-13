@@ -230,11 +230,19 @@ void DjiM3508Motor::applyVelocityCap(float cap_a) {
     m_velocity_pid.IntegralLimitVal = std::min(m_base_integral_limit, capped);
 }
 
-float DjiM3508Motor::computeCurrentA(float dt_s) {
+float DjiM3508Motor::computeCurrentA(float dt_s, bool freeze_integral) {
     if (!isEnabled() || !(dt_s > 0.0f) || !std::isfinite(dt_s))
         return 0.0f;
     const auto fb = feedback();
-    return m_velocity_pid.compute<false>(m_target_speed_rad_s.load(), fb.speed_rad_s, dt_s);
+    // Freeze the integral accumulator while the previous cycle was power
+    // limited. The PID implementation has no conditional-integrator API, so
+    // temporarily removing Ki preserves P/D state without allowing windup.
+    const float ki = m_velocity_pid.Ki;
+    if (freeze_integral) m_velocity_pid.Ki = 0.0f;
+    const float output =
+        m_velocity_pid.compute<false>(m_target_speed_rad_s.load(), fb.speed_rad_s, dt_s);
+    if (freeze_integral) m_velocity_pid.Ki = ki;
+    return output;
 }
 
 void DjiM3508Motor::commitCurrentA(float amps) {

@@ -78,7 +78,7 @@ public:
     // 因此调用顺序必须是：先 applyVelocityCap(允许电流) → 再 computeCurrentA()。
     // 这是"输出钳位"式 anti-windup：ITerm 仍会累到 IntegralLimitVal，
     // 不是 back-calculation。松限幅后若出现超调，再决定是否改 PID 实现。
-    [[nodiscard]] float computeCurrentA(float dt_s);
+    [[nodiscard]] float computeCurrentA(float dt_s, bool freeze_integral = false);
 
     // 把 MaxOutputVal 收紧到 |cap_a|，IntegralLimitVal 收紧到 min(基准积分限幅, |cap_a|)。
     // 不 reset、不动 ITerm。cap_a < 0 或非有限值 → 恢复两个基准值。
