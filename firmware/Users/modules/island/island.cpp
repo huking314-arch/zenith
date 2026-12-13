@@ -19,25 +19,45 @@ namespace island
 
         constexpr std::size_t kCount = 4;
 
-        // 四个电机实例。槽位顺序即 0x200 帧内的顺序。
-        motor::DjiM3508Motor g_right_track(kCanBus, {.esc_id = kEscIdRightTrack});
-        motor::DjiM3508Motor g_left_track(kCanBus, {.esc_id = kEscIdLeftTrack});
-        motor::DjiM3508Motor g_left_leg(kCanBus, {.esc_id = kEscIdLeftLeg});
-        motor::DjiM3508Motor g_right_leg(kCanBus, {.esc_id = kEscIdRightLeg});
+        // 四个电机实例。槽位顺序即 0x1FF 帧内的顺序。
+        //
+        // 必须**惰性构造**（函数内静态）：文件作用域静态会在 main() 之前构造，
+        // 那时 CubeMX 还没跑，hfdcan2.Instance 仍是 nullptr，busIndex() 认不出总线，
+        // MotorBase 构造函数会静默返回——RMS 注册丢失、0x205..0x208 也不进硬件滤波。
+        struct Motors
+        {
+            motor::DjiM3508Motor right_track;
+            motor::DjiM3508Motor left_track;
+            motor::DjiM3508Motor left_leg;
+            motor::DjiM3508Motor right_leg;
+        };
+
+        Motors& motors()
+        {
+            // 构造函数是 explicit，成员必须显式构造
+            static Motors m{
+                motor::DjiM3508Motor{kCanBus, {.esc_id = kEscIdRightTrack}},
+                motor::DjiM3508Motor{kCanBus, {.esc_id = kEscIdLeftTrack}},
+                motor::DjiM3508Motor{kCanBus, {.esc_id = kEscIdLeftLeg}},
+                motor::DjiM3508Motor{kCanBus, {.esc_id = kEscIdRightLeg}},
+            };
+            return m;
+        }
 
         motor::DjiM3508Motor& wheelOf(Index which)
         {
+            auto& m = motors();
             switch (which)
             {
             case Index::rightTrack:
-                return g_right_track;
+                return m.right_track;
             case Index::leftTrack:
-                return g_left_track;
+                return m.left_track;
             case Index::leftLeg:
-                return g_left_leg;
+                return m.left_leg;
             case Index::rightLeg:
             default:
-                return g_right_leg;
+                return m.right_leg;
             }
         }
 
@@ -114,18 +134,18 @@ namespace island
 
     bool init()
     {
-        if (!motor::MotorBase::initBus(kCanBus))
-        {
-            log_err("[island] CAN3 bus init failed");
-            return false;
-        }
+        // 先构造电机（注册 RX 0x205..0x208），必须在 MotorBase::initBus(&hfdcan2) 之前
+        // 调用：硬件滤波器范围在那时固化，晚注册的 ID 会被静默丢弃。
+        // 总线本身由底盘任务统一 initBus（CAN2 上有三个设备，只允许一个初始化者）。
+        (void)motors();
         for (std::size_t i = 0; i < kCount; ++i)
             wheelOf(static_cast<Index>(i)).disable();
 
         g_leg[0].target_rad = island_def::kLegRetractedRad;
         g_leg[1].target_rad = island_def::kLegRetractedRad;
         g_initialised = true;
-        log_inf("[island] ready: 4 motors on FDCAN3 (IDs %u/%u/%u/%u)",
+        log_inf("[island] ready: 4 motors on FDCAN2 group 0x%03lx (IDs %u/%u/%u/%u)",
+                static_cast<unsigned long>(island_def::kTxGroupId),
                 static_cast<unsigned>(kEscIdRightTrack), static_cast<unsigned>(kEscIdLeftTrack),
                 static_cast<unsigned>(kEscIdLeftLeg), static_cast<unsigned>(kEscIdRightLeg));
         return true;
@@ -137,8 +157,7 @@ namespace island
             return;
 
         // 没有任何登岛电机在线时，不驱动也不组帧。
-        // 否则每毫秒往一条没有应答的总线上发帧，会让 CAN3 反复进入 bus-off，
-        // 白白消耗 CPU 与错误中断。
+        // 否则会往一条没有应答的总线上发 0x1FF，让 CAN2（与底盘共线）反复 bus-off。
         if (onlineMask() == 0)
             return;
 
@@ -174,8 +193,12 @@ namespace island
             }
         }
 
-        // 关键：每周期只发一帧，把 4 个电机的电流一起送出去
-        motor::DjiM3508Motor::flushBus(kCanBus);
+        // 只发自己那一组（0x1FF），0x200 由底盘独占，避免重复发送
+        static std::uint32_t s_flush_div = 0;
+        if (++s_flush_div < island_def::kFlushDiv)
+            return;
+        s_flush_div = 0;
+        motor::DjiM3508Motor::flushGroup(kCanBus, island_def::kTxGroupId);
     }
 
     //  履带

@@ -12,24 +12,32 @@
 // 直接改这里即可，不需要动 island 模块或 chassis_task 的代码。
 //
 // 设计约定（已确定）：
-//   - 总线：FDCAN3（PD12 / PD13），1 Mbps Classic
-//   - ID 规则：沿用底盘，右前=1、左前=2、左后=3、右后=4
-//   - 组帧：与底盘同构，每周期只发 1 帧 0x200，承载 4 个电机电流
+//   - 总线：FDCAN2（与底盘 4 个 C620 共线，PB5/PB6），1 Mbps Classic
+//   - ID 规则：底盘占 1..4，登岛占 5..8（C620 只支持 1..8）
+//   - 组帧：ESC 5..8 共用 0x1FF 一帧，底盘 ESC 1..4 用 0x200
 //   - 履带在**前部**（左前、右前），腿关节在**后部**（左后、右后）
 //   - 控制：履带走速度环，腿关节走位置环（转速环串位置环）
 //   - 登岛机构动作期间**禁止进入小陀螺（SPIN）模式**
 namespace island_def
 {
     //  总线
-    /// 登岛电机所在总线。固定为 FDCAN3。
-    constexpr FDCAN_HandleTypeDef* kCanBus = &hfdcan3;
+    /// 登岛电机所在总线。与底盘共用 FDCAN2。
+    constexpr FDCAN_HandleTypeDef* kCanBus = &hfdcan2;
 
     //  ESC ID
-    // 沿用底盘编号，方便记忆；顺序即 0x200 帧内的槽位顺序。
-    constexpr std::uint8_t kEscIdRightTrack = 1; // 右前：履带
-    constexpr std::uint8_t kEscIdLeftTrack = 2;  // 左前：履带
-    constexpr std::uint8_t kEscIdLeftLeg = 3;    // 左后：腿关节
-    constexpr std::uint8_t kEscIdRightLeg = 4;   // 右后：腿关节
+    // ESC 5..8：底盘已占用 1..4，C620 的 ID 上限是 8。
+    constexpr std::uint8_t kEscIdRightTrack = 5; // 右前：履带
+    constexpr std::uint8_t kEscIdLeftTrack = 6;  // 左前：履带
+    constexpr std::uint8_t kEscIdLeftLeg = 7;    // 左后：腿关节
+    constexpr std::uint8_t kEscIdRightLeg = 8;   // 右后：腿关节
+
+    /// 这四个电机共用的发送帧（ESC 5..8 → 0x1FF）。
+    constexpr std::uint32_t kTxGroupId = 0x1FF;
+
+    /// 指令帧降频：控制仍在 500 Hz 跑，帧按 5 分频发（100 Hz）。
+    /// 理由：CAN2 已挂 4 个底盘电机，8 个电机的反馈就把总线吃得差不多了；
+    /// C620 只用最新一帧电流指令，100 Hz 完全够。
+    constexpr std::uint32_t kFlushDiv = 5;
 
     //  [TODO] 电机型号
     // 待确定：履带与腿关节分别用哪种电机。
