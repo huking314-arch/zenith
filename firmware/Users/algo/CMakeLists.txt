@@ -1,4 +1,4 @@
-add_library(zenith_algo STATIC MecanumSolver.cpp)
+add_library(zenith_algo STATIC MecanumSolver.cpp ChassisPowerLimiter.cpp)
 target_include_directories(zenith_algo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # MecanumSolver itself is dependency free; the rest of the headers in this
 # directory (Mahony, LinearESO3rd, FrictionCompensator) still pull these in.
