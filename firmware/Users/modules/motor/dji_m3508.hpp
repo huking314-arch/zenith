@@ -6,6 +6,10 @@
 
 namespace motor {
 
+// C620 raw ↔ ampere 换算常数，功率限制器也需要用。
+// 20 A 满量程 / 16384 count，双向均适用（±16384 ↔ ±20 A）。
+inline constexpr float kC620AmpsPerCount = 20.0f / 16384.0f;
+
 enum class C620Error : uint8_t {
     Ok = 0, EepromFail = 1, OverVoltage = 2, PhaseLost = 3, EncoderLost = 4,
     OverTemp180 = 5, CalibFail = 7, OverHeat125 = 8,
@@ -69,6 +73,25 @@ public:
 
     void updateControl(float dt_s);
 
+    // ---- SC4 功率限制器接口 --------------------------------------------------
+    // 只跑速度环 PID，不写发送槽。使用**当前已设定**的钳位（由 applyVelocityCap 设置），
+    // 因此调用顺序必须是：先 applyVelocityCap(允许电流) → 再 computeCurrentA()。
+    // 这是"输出钳位"式 anti-windup：ITerm 仍会累到 IntegralLimitVal，
+    // 不是 back-calculation。松限幅后若出现超调，再决定是否改 PID 实现。
+    [[nodiscard]] float computeCurrentA(float dt_s);
+
+    // 把 MaxOutputVal 收紧到 |cap_a|，IntegralLimitVal 收紧到 min(基准积分限幅, |cap_a|)。
+    // 不 reset、不动 ITerm。cap_a < 0 或非有限值 → 恢复两个基准值。
+    void applyVelocityCap(float cap_a);
+
+    // 只写发送槽，不运行 PID。调用方在功率裁剪后用裁剪后的电流调此方法。
+    void commitCurrentA(float amps);
+
+    // 速度环基准值（构造时由 vel_pid 设定，setVelocityLimits 会同步更新）。
+    // 解除功率限制后需要恢复到这个值。
+    [[nodiscard]] float velocityBaseMaxOutput() const { return m_base_max_output; }
+    [[nodiscard]] float velocityBaseIntegralLimit() const { return m_base_integral_limit; }
+
     // 清速度环/电流环内部状态（积分、上次误差），用于目标为 0 时防残余蠕动
     void resetControl();
 
@@ -90,6 +113,8 @@ private:
     const float m_torque_constant;
     VelocityPid m_velocity_pid;
     VelocityPid m_current_pid;
+    float m_base_max_output{10.0f};        // 速度环基准 MaxOutput（applyVelocityCap 恢复用）
+    float m_base_integral_limit{5.0f};     // 速度环基准积分限幅（必须与 MaxOutput 分开）
     LoopMode m_loop_mode{LoopMode::speed_only};
     std::atomic<bool> m_enabled{false};
     std::atomic<float> m_target_speed_rad_s{0.0f};

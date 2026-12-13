@@ -195,6 +195,15 @@ namespace chassis_def
     constexpr float kCurrentMaxOutput = 10.0f;
     constexpr float kCurrentIntegralLimit = 5.0f;
 
+    // 冷启动 / bus-off 恢复后的发送保护时长。这段时间这条总线一帧都不发
+    // （0x200 / 0x1FF / 0x001 全部拦住），避免电调还没上电时无人 ACK 产生
+    // 错误帧、把 TEC 顶到 bus-off。收到第一帧反馈会提前解除。
+    // 连续 bus-off 重启会指数退避：1x / 2x / 4x / 8x，封顶 5 s。
+    constexpr std::uint32_t kCanStartupGuardMs = 500;
+
+    // 底盘 4 个 C620（ESC 1..4）共用的发送帧。登岛的 ESC 5..8 用 0x1FF，各自独占一组。
+    constexpr std::uint32_t kCanTxGroupId = 0x200;
+
     // ------------------------------------------------------------- task timing
     // 控制周期必须等于 C620 反馈周期（SC0：500 Hz / 2 ms）。两个方向都有约束：
     //   更慢 → 满速 2 ms 转 0.31 圈、5 ms 转 0.77 圈，trackAngle() 半圈展开会丢圈；

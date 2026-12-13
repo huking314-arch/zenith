@@ -10,6 +10,7 @@
 #include "fdcan.h"
 #include "logging.h"
 #include "state.hpp"
+#include "supercap.hpp"
 #include <cmath>
 
 namespace chassis_remote {
@@ -117,7 +118,7 @@ bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
                     static_cast<double>(pos), static_cast<double>(err));
         chassis_cmd::release();
         state::write(snapshot);
-        motor::DjiM3508Motor::flushBus(&hfdcan2);
+        motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }
 
@@ -135,7 +136,7 @@ bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
         wheels[i].disable();
 
     state::write(snapshot);
-    motor::DjiM3508Motor::flushBus(&hfdcan2);
+    motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
     return true;
 }
 
@@ -215,12 +216,13 @@ bool step(State& s,
     }
     s.remote_was_online = remote.online;
 
-    // 小星星旋律
-    if (s.melody_index < kTwinkleCount)
+    // 小星星旋律（尊重 buzzer off：静音时不排队）
+    if (chassis_cmd::alarmSound() && s.melody_index < kTwinkleCount)
     {
         if (static_cast<std::int32_t>(now_ms - s.melody_next_ms) >= 0)
         {
             const MelodyNote& note = kTwinkle[s.melody_index++];
+            chassis_cmd::noteAlarmSource(3);
             (void)cmd::push(BuzzerCmd{.tone = note.tone, .times = 1,
                                        .duration = note.duration});
             s.melody_next_ms = now_ms + note.duration + note.gap;
@@ -259,13 +261,52 @@ bool step(State& s,
         const bool trig_edge = (remote.trigger      != 0) && !s.prev_trigger;
         const bool rbtn_edge = (remote.custom_right  != 0) && !s.prev_rbtn;
         const bool lbtn_edge = (remote.custom_left   != 0) && !s.prev_lbtn;
+        const bool pause_edge = (remote.pause_btn    != 0) && !s.prev_pause;
         s.prev_trigger = (remote.trigger      != 0);
         s.prev_rbtn    = (remote.custom_right  != 0);
         s.prev_lbtn    = (remote.custom_left   != 0);
+        s.prev_pause   = (remote.pause_btn     != 0);
 
         if (trig_edge) log_inf("[mode] trigger pressed (zone=%d)", s.dial_zone);
         if (rbtn_edge) log_inf("[mode] right button pressed");
         if (lbtn_edge) log_inf("[mode] left button pressed");
+
+        // S 档下暂停键：切换"超电加速档"（P_target = DATA[2] + boost）。
+        // 只在自动模式下有意义；能量门限由 supercap::effectiveBoostW() 处理。
+        if (pause_edge && remote.switch_state == chassis_def::kChassisSwitch)
+        {
+            const bool next = !supercap::boostEnabled();
+            supercap::setBoostEnabled(next);
+            log_inf("[cap] boost gear %s (ref=%.0f W boost=%.0f W -> P_target=%.0f W)",
+                    next ? "ON" : "OFF",
+                    static_cast<double>(supercap::powerLimit()),
+                    static_cast<double>(supercap::effectiveBoostW()),
+                    static_cast<double>(supercap::effectivePTarget()));
+            if (chassis_cmd::alarmSound())
+            {
+                (void)cmd::push(BuzzerCmd{.tone = static_cast<uint16_t>(next ? 6 : 3),
+                                          .times = 2, .duration = 50});
+            }
+        }
+
+        // S 档下左自定义键：切换超电使能（按一次开，再按一次关）。
+        // 只在 S 档生效，避免在 C/N 档误触改变超电状态。
+        if (lbtn_edge && remote.switch_state == chassis_def::kChassisSwitch)
+        {
+            const bool next = !supercap::enabled();
+            supercap::setEnable(next);
+            log_inf("[cap] supercap %s (left button, DATA[2]=%u W)",
+                    next ? "ENABLED" : "DISABLED",
+                    static_cast<unsigned>(supercap::powerLimit()));
+            // 声音反馈：开=高音 1 声，关=低音 2 声（尊重 sound off 静音）
+            // 注意 BuzzerCmd.tone 是 3 位音调编号（1~7），不是频率。
+            if (chassis_cmd::alarmSound())
+            {
+                (void)cmd::push(BuzzerCmd{.tone = 7, .times = 1, .duration = 60});
+                if (!next)
+                    (void)cmd::push(BuzzerCmd{.tone = 2, .times = 2, .duration = 60});
+            }
+        }
 
         // 子模式切换
         if (trig_edge)
@@ -356,7 +397,7 @@ bool step(State& s,
         }
         snapshot.timestamp_ms = now_ms;
         state::write(snapshot);
-        motor::DjiM3508Motor::flushBus(&hfdcan2);
+        motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }
 
@@ -367,7 +408,7 @@ bool step(State& s,
             wheel.disable();
         snapshot.timestamp_ms = now_ms;
         state::write(snapshot);
-        motor::DjiM3508Motor::flushBus(&hfdcan2);
+        motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }
 
@@ -385,7 +426,7 @@ bool step(State& s,
                 wheel.disable();
             snapshot.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
             state::write(snapshot);
-            motor::DjiM3508Motor::flushBus(&hfdcan2);
+            motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
             if (!s.safe_logged)
             {
                 s.safe_logged = true;
@@ -676,7 +717,7 @@ bool step(State& s,
         }
         snapshot.timestamp_ms = now_ms;
         state::write(snapshot);
-        motor::DjiM3508Motor::flushBus(&hfdcan2);
+        motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         return true;
     }
     if (!chassis_cmd::wheelHold())

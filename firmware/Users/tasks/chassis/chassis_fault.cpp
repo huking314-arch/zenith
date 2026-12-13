@@ -2,6 +2,7 @@
 // 从 chassis_task.cpp 拆出，逻辑保持不变。
 
 #include "chassis_fault.hpp"
+#include "chassis_cmd.hpp"
 #include "chassis_def.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
@@ -119,6 +120,12 @@ namespace chassis_fault
                             static_cast<unsigned>(now_ms - bus_off_since_ms));
                     HAL_FDCAN_Stop(&hfdcan2);
                     HAL_FDCAN_Start(&hfdcan2);
+                    // 重启后必须重新等待，否则立刻 500 Hz 猛发又会撞回 bus-off。
+                    // 连续重启会指数退避（1x/2x/4x/8x），防止电调根本没上电时打转。
+                    const auto guard = motor::MotorBase::armTxGuardAfterRestart(
+                        &hfdcan2, chassis_def::kCanStartupGuardMs);
+                    log_wrn("[chassis] FDCAN2 tx guard %u ms before resuming",
+                            static_cast<unsigned>(guard));
                     last_restart_ms = now_ms;
                     bus_off_since_ms = 0;
                 }
@@ -172,15 +179,19 @@ namespace chassis_fault
             for (std::size_t i = 0; i < std::size(wheels); ++i)
                 snapshot.target_speed_rad_s[i] = 0.0f;
 
-            if (was_active == false ||
-                (now_ms - monitor.last_alarm_ms) >= chassis_def::kAlarmPeriodMs)
+            // 日志照常打，但 `buzzer off` 之后不再蜂鸣（保护动作不受影响）
+            if (chassis_cmd::alarmSound() &&
+                (was_active == false ||
+                 (now_ms - monitor.last_alarm_ms) >= chassis_def::kAlarmPeriodMs))
             {
                 const AlarmPattern pattern = alarmFor(flags, monitor.wheels);
-                const auto status = cmd::push(BuzzerCmd{
+                chassis_cmd::noteAlarmSource(1);
+                (void)cmd::push(BuzzerCmd{
                     .tone = pattern.tone, .times = pattern.times,
                     .duration = pattern.duration});
-                if (status == osOK)
-                    monitor.last_alarm_ms = now_ms;
+                // 节流的是“尝试发出报警”，不是队列入队成功。队列满时若
+                // 不更新时间戳，下一周期会重复 push，队列恢复后形成爆音。
+                monitor.last_alarm_ms = now_ms;
 
                 char detail[128];
                 appendFlags(detail, sizeof(detail), flags, monitor.wheels);

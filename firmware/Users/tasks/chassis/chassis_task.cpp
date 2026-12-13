@@ -2,6 +2,7 @@
 // 状态机和故障逻辑已分别移入 chassis_remote.cpp / chassis_fault.cpp。
 
 #include "chassis_task.hpp"
+#include "ChassisPowerLimiter.hpp"
 #include "chassis_cmd.hpp"
 #include "chassis_def.hpp"
 #include "chassis_fault.hpp"
@@ -14,6 +15,7 @@
 #include "island.hpp"
 #include "logging.h"
 #include "state.hpp"
+#include "supercap.hpp"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -51,20 +53,25 @@ extern "C" void StartChassisTask(void*)
 
     static FaultMonitor fault_monitor{};
     static chassis_remote::State       remote_state{};
+    static zenith::power::ChassisPowerLimiter power_limiter{};
 
     // DWT 计时器（measureDt 依赖）
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CYCCNT = 0;
     DWT->CTRL  |= DWT_CTRL_CYCCNTENA_Msk;
 
+    // CAN2 上有三类设备，全部注册完才 initBus（滤波器范围在那时固化）：
+    //   底盘 0x201..0x204（wheels[] 已在上方构造）→ 登岛 0x205..0x208 → 超电 0x100
+    if (!island::init())
+        log_err("[chassis] island init failed (0x205..0x208 not registered)");
+    if (!supercap::init())
+        log_err("[chassis] supercap init failed (0x100 not registered)");
+
     if (!motor::MotorBase::initBus(&hfdcan2))
     {
         log_err("[chassis] FDCAN2 init failed");
         osThreadExit();
     }
-
-    if (!island::init())
-        log_err("[chassis] island module init failed (CAN3)");
 
     log_inf("[chassis] idle: waiting for commands "
             "(motor / motor_vel / bmotor / bmotor_vel)");
@@ -93,6 +100,30 @@ extern "C" void StartChassisTask(void*)
     {
         const float         dt_s   = measureDt();
         const std::uint32_t now_ms = osKernelGetTickCount();
+
+        // 超电：放在最前面，保证任何 early-return（FAULT_SAFE 等）都不会漏发 0x001
+        // ——超电超过 1 s 收不到控制帧会进 CAN 离线保护。
+        supercap::poll(now_ms);
+
+        // 超电失联报警：**曾经连上过**、且连续 800 ms 收不到 0x100 才报警。
+        // 两个防抖都很关键（之前都会导致"一直响"）：
+        //   1) 800 ms 迟滞：链路抖动几百毫秒不算掉线；
+        //   2) 计时器只前进、不前移：即使反复掉线，也最多每 2 s 响一次。
+        {
+            constexpr std::uint32_t kCapLostMs        = 800;
+            constexpr std::uint32_t kCapAlarmPeriodMs = 2000;
+            static std::uint32_t next_cap_beep_ms = 0;
+
+            const bool lost = supercap::everSeen() && !supercap::isOnline(kCapLostMs);
+            if (chassis_cmd::alarmSound() && supercap::alarmEnabled() && lost &&
+                (next_cap_beep_ms == 0 ||
+                 static_cast<std::int32_t>(now_ms - next_cap_beep_ms) >= 0))
+            {
+                chassis_cmd::noteAlarmSource(2);
+                (void)cmd::push(BuzzerCmd{.tone = 3, .times = 1, .duration = 80});
+                next_cap_beep_ms = now_ms + kCapAlarmPeriodMs;
+            }
+        }
 
         // ---- 采样车轮状态 ---------------------------------------------------
         ChassisState snapshot{};
@@ -208,8 +239,8 @@ extern "C" void StartChassisTask(void*)
             snapshot.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
             state::write(snapshot);
             island::stopAll();
-            island::poll(dt_s);   // must run so CAN3 actually sends a zero-current frame
-            DjiM3508Motor::flushBus(&hfdcan2);
+            island::poll(dt_s);   // must run so the 0x1FF group sends a zero-current frame
+            DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
             frame_sync();
             continue;
         }
@@ -222,8 +253,8 @@ extern "C" void StartChassisTask(void*)
             if (fault_monitor.flags != 0)
                 yaw_comp.reset();
             island::stopAll();
-            island::poll(dt_s);   // must run so CAN3 actually sends a zero-current frame
-            DjiM3508Motor::flushBus(&hfdcan2);
+            island::poll(dt_s);   // must run so the 0x1FF group sends a zero-current frame
+            DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
             frame_sync();
             continue;
         }
@@ -237,7 +268,7 @@ extern "C" void StartChassisTask(void*)
                                   wheel_targets, drive_all))
         {
             // chassis_remote 已完成 state::write + flushBus
-            // 进入锁定/保护态时登岛机构也必须立刻卸力（否则 CAN3 电机保持上次电流）
+            // 进入锁定/保护态时登岛机构也必须立刻卸力（否则 ESC5..8 保持上次电流）
             island::stopAll();
             island::poll(dt_s);
             frame_sync();
@@ -258,39 +289,107 @@ extern "C" void StartChassisTask(void*)
                 snapshot.target_speed_rad_s[i] = wheel_targets[i];
 
         // ---- 电机控制环 -----------------------------------------------------
-        for (std::size_t i = 0; i < std::size(wheels); ++i)
-        {
-            auto& wheel = wheels[i];
+        // 功率观测量：每周期都发布，否则没推杆时 cap_pwr_stat 会读到全零
+        // （state 默认值），并显示成 "P_target=0 / age=开机时长" 的假数据。
+        PowerLimitState pls{};
+        pls.p_target_w   = supercap::effectivePTarget();
+        pls.p_ref_w      = static_cast<float>(supercap::powerLimit());
+        pls.boost_eff_w  = supercap::effectiveBoostW();
+        pls.energy_pct   = static_cast<float>(state::get<SuperCapState>().energy_pct);
+        pls.scale_factor = 1.0f;
+        pls.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
 
-            if (drive_all)
+        // drive_all 分支：遥控/小陀螺，走功率限制器。
+        // 其余分支（Shell 单轮命令）直接写电流/速度，不走限制器（调试用途，不限功）。
+        if (drive_all)
+        {
+            // 功率限制器的 anti-windup 靠 PID 的输出/积分钳位实现：
+            //   • 上一帧**限幅了** → 钳位保持收紧状态，本帧 PID 不会继续积分；
+            //   • 上一帧**没限幅** → 先恢复基准，本帧 PID 全量出力（不会因为
+            //     曾经被钳到 0 而永久出不了力）。
+            static bool last_was_limited = false;
+
+            // 1. 对 4 轮运行速度 PID，只算电流、不写槽。
+            std::array<float, 4> cmd_a{};
+            std::array<float, 4> rotor_rpm{};
+            for (std::size_t i = 0; i < std::size(wheels); ++i)
             {
+                auto& wheel = wheels[i];
                 wheel.enable();
                 const float cmd = speedWithDeadband(wheel_targets[i]);
-                // 目标为 0 时清积分，避免残余积分先冲过头再反向补（停不稳）
+                // 真实转速永远要读，即使本帧不出力（功率模型需要它算空载项）
+                rotor_rpm[i] = static_cast<float>(wheel.extendedFeedback().rotor_rpm);
                 if (chassis_def::kResetIntegralOnZeroTarget && cmd == 0.0f)
+                {
                     wheel.resetControl();
+                    wheel.applyVelocityCap(-1.0f);   // 恢复基准
+                    cmd_a[i] = 0.0f;
+                    continue;
+                }
                 wheel.setSpeedRadPerSec(cmd);
-                wheel.updateControl(dt_s);
-                continue;
+                if (!last_was_limited)
+                    wheel.applyVelocityCap(-1.0f);   // 解除上周期收紧的钳位
+                cmd_a[i] = wheel.computeCurrentA(dt_s);
             }
 
-            if (request.mode == chassis_cmd::Mode::off ||
-                !request.drives(static_cast<std::uint8_t>(i)))
-            {
-                wheel.disable();
-                continue;
-            }
+            // 2. 把安培换算成 C620 raw，送进功率限制器。
+            const float kInv = 1.0f / motor::kC620AmpsPerCount;
+            std::array<float, 4> cmd_raw{};
+            for (std::size_t i = 0; i < 4; ++i)
+                cmd_raw[i] = cmd_a[i] * kInv;
 
-            wheel.enable();
-            const float target = request.values[i];
-            if (request.mode == chassis_cmd::Mode::current_a)
-                wheel.setCurrentA(target);
-            else
+            const float p_target = supercap::effectivePTarget();
+            const auto lim = power_limiter.limit(cmd_raw, rotor_rpm, p_target);
+
+            // 3. 写回槽位；限幅时把 PID 钳位收紧到本帧允许值，供下一帧使用。
+            for (std::size_t i = 0; i < std::size(wheels); ++i)
             {
-                wheel.setSpeedRadPerSec(speedWithDeadband(target));
-                wheel.updateControl(dt_s);
+                const float limited_a = lim.limitedrawcurrent[i] * motor::kC620AmpsPerCount;
+                if (lim.was_limited)
+                    wheels[i].applyVelocityCap(std::abs(limited_a));
+                wheels[i].commitCurrentA(limited_a);
+            }
+            last_was_limited = lim.was_limited;
+
+            // 4. 填入功率观测量（发布统一放在 if/else 之后）。
+            pls.p_target_w       = p_target;
+            pls.p_pred_initial_w = lim.predictedinitialpower_w;
+            pls.p_pred_limited_w = lim.predictedlimitedpower_w;
+            pls.scale_factor     = lim.scale_factor;
+            pls.was_limited      = lim.was_limited;
+            pls.cmd_raw          = cmd_raw;
+            pls.limited_raw      = lim.limitedrawcurrent;
+        }
+        else
+        {
+            // Shell 单轮命令路径：不走功率限制器。
+            for (std::size_t i = 0; i < std::size(wheels); ++i)
+            {
+                auto& wheel = wheels[i];
+                // 解除 drive_all 时把 PID 上限恢复到基准值
+                wheel.applyVelocityCap(wheel.velocityBaseMaxOutput());
+
+                if (request.mode == chassis_cmd::Mode::off ||
+                    !request.drives(static_cast<std::uint8_t>(i)))
+                {
+                    wheel.disable();
+                    continue;
+                }
+
+                wheel.enable();
+                const float target = request.values[i];
+                if (request.mode == chassis_cmd::Mode::current_a)
+                    wheel.setCurrentA(target);
+                else
+                {
+                    wheel.setSpeedRadPerSec(speedWithDeadband(target));
+                    wheel.updateControl(dt_s);
+                }
             }
         }
+
+        // 功率观测量每周期发布（未驱动时 was_limited=false、电流全 0）。
+        state::write(pls);
 
         if (request.mode != chassis_cmd::Mode::off &&
             static_cast<std::int32_t>(now_ms - next_log_ms) >= 0)
@@ -342,7 +441,7 @@ extern "C" void StartChassisTask(void*)
         // ---- 登岛机构 -------------------------------------------------------
         island::poll(dt_s);
 
-        DjiM3508Motor::flushBus(&hfdcan2);
+        DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
         frame_sync();
     }
 }

@@ -323,6 +323,49 @@ namespace chassis_cmd
         std::atomic<bool> g_pos_hold{chassis_def::kPosHoldDefaultOn};
         // 航向补偿是否跟随档位（S 档开）。关掉后由 yaw_switch 手动决定。
         std::atomic<bool> g_yaw_follow{true};
+        // 报警声总开关（buzzer on|off）
+        std::atomic<bool> g_alarm_sound{true};
+        // 蜂鸣来源诊断
+        std::atomic<std::uint8_t>  g_alarm_src{0};
+        std::atomic<std::uint32_t> g_alarm_pushes{0};
+    }
+
+    void noteAlarmSource(std::uint8_t source)
+    {
+        g_alarm_src.store(source, std::memory_order_relaxed);
+        g_alarm_pushes.fetch_add(1U, std::memory_order_relaxed);
+    }
+
+    std::uint8_t lastAlarmSource()
+    {
+        return g_alarm_src.load(std::memory_order_relaxed);
+    }
+
+    std::uint32_t alarmPushCount()
+    {
+        return g_alarm_pushes.load(std::memory_order_relaxed);
+    }
+
+    const char* alarmSourceName(std::uint8_t source)
+    {
+        switch (source)
+        {
+        case 1: return "fault";
+        case 2: return "supercap";
+        case 3: return "melody";
+        case 4: return "shell";
+        default: return "none";
+        }
+    }
+
+    void setAlarmSound(bool on)
+    {
+        g_alarm_sound.store(on, std::memory_order_relaxed);
+    }
+
+    bool alarmSound()
+    {
+        return g_alarm_sound.load(std::memory_order_relaxed);
     }
 
     void setWheelHold(bool on)

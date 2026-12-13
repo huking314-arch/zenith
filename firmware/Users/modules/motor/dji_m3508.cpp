@@ -39,7 +39,9 @@ DjiM3508Motor::DjiM3508Motor(FDCAN_HandleTypeDef* handle, const DjiM3508Config& 
       m_gear_ratio(config.gear_ratio), m_torque_constant(config.torque_constant_nm_per_a),
       m_velocity_pid(config.vel_pid),
       m_current_pid({.Kp = 0.5f, .Ki = 0.0f, .Kd = 0.0f, .MaxOutput = 10.0f,
-                     .Deadband = 0.0f, .IntegralLimit = 5.0f}) {
+                     .Deadband = 0.0f, .IntegralLimit = 5.0f}),
+      m_base_max_output(config.vel_pid.MaxOutput),
+      m_base_integral_limit(config.vel_pid.IntegralLimit) {
     if (m_group) m_group->registered.fetch_or(1U << m_slot);
 }
 
@@ -160,8 +162,10 @@ void DjiM3508Motor::setVelocityGains(float kp, float ki, float kd) {
 void DjiM3508Motor::setVelocityLimits(float integral_limit, float max_output) {
     if (!std::isfinite(integral_limit) || !std::isfinite(max_output)) return;
     detail::IrqGuard guard;
-    m_velocity_pid.IntegralLimitVal = std::clamp(integral_limit, 0.0f, 100.0f);
-    m_velocity_pid.MaxOutputVal = std::clamp(max_output, 0.0f, 20.0f);
+    m_base_integral_limit = std::clamp(integral_limit, 0.0f, 100.0f);
+    m_base_max_output = std::clamp(max_output, 0.0f, 20.0f);
+    m_velocity_pid.IntegralLimitVal = m_base_integral_limit;
+    m_velocity_pid.MaxOutputVal = m_base_max_output;
     m_velocity_pid.reset();
 }
 
@@ -209,6 +213,32 @@ void DjiM3508Motor::updateControl(float dt_s) {
 void DjiM3508Motor::resetControl() {
     m_velocity_pid.reset();
     m_current_pid.reset();
+}
+
+void DjiM3508Motor::applyVelocityCap(float cap_a) {
+    // 收紧输出上限，并同时收紧积分上限到 min(基准积分限幅, |cap_a|)。
+    // 关键：积分限幅必须用**自己的基准**，不能被 MaxOutput 的 10 A 覆盖掉
+    // 调好的 5 A（否则稳态误差累积更多，松手后更容易超调）。
+    // 不 reset、不动 ITerm。
+    if (!std::isfinite(cap_a) || cap_a < 0.0f) {
+        m_velocity_pid.MaxOutputVal     = m_base_max_output;
+        m_velocity_pid.IntegralLimitVal = m_base_integral_limit;
+        return;
+    }
+    const float capped = std::min(cap_a, m_base_max_output);
+    m_velocity_pid.MaxOutputVal     = capped;
+    m_velocity_pid.IntegralLimitVal = std::min(m_base_integral_limit, capped);
+}
+
+float DjiM3508Motor::computeCurrentA(float dt_s) {
+    if (!isEnabled() || !(dt_s > 0.0f) || !std::isfinite(dt_s))
+        return 0.0f;
+    const auto fb = feedback();
+    return m_velocity_pid.compute<false>(m_target_speed_rad_s.load(), fb.speed_rad_s, dt_s);
+}
+
+void DjiM3508Motor::commitCurrentA(float amps) {
+    setCurrentA(amps);
 }
 
 bool DjiM3508Motor::flushGroup(FDCAN_HandleTypeDef* handle, uint32_t tx_std_id) {

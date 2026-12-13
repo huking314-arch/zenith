@@ -28,6 +28,7 @@ struct State
     bool prev_trigger = false;
     bool prev_rbtn    = false;
     bool prev_lbtn    = false;
+    bool prev_pause   = false;
     // 单轮角度保持
     bool  wheel_hold_init      = false;
     float wheel_hold_angle[4]  = {};

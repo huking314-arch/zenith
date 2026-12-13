@@ -15,7 +15,7 @@ if(TARGET zenith_firmware)
     target_link_libraries(zenith_firmware
             stm32cubemx
             zenith_state zenith_cmd zenith_power zenith_motor zenith_remote
-            zenith_algo zenith_island zenith_referee
+            zenith_algo zenith_island zenith_referee zenith_supercap
             flashdb logging
             zenith_arm_task zenith_chassis_task zenith_remote_task
             zenith_buzzer_task zenith_led_task zenith_ins_task

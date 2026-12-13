@@ -1,7 +1,8 @@
-// 系统 / 硬件 Shell 命令实现。
+﻿// 系统 / 硬件 Shell 命令实现。
 // 底盘相关命令在 cmds_chassis.cpp。
 
 #include "cmds_system.hpp"
+#include "chassis_cmd.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
 #include "fdcan.h"
@@ -12,8 +13,14 @@
 #include "power.hpp"
 #include "state.hpp"
 #include "vt_remote.hpp"
+#include "ins_task.hpp"
 #include <cinttypes>
 #include <cstring>
+
+// freertos.c 里定义的任务句柄（C 链接），排障时读一下
+extern "C" {
+extern osThreadId_t vofaTaskHandle;
+}
 
 namespace shell_system
 {
@@ -58,6 +65,13 @@ namespace shell_system
     void cmd_sys_info()
     {
         log_inf("Zenith Firmware on DM-MC02 (STM32H723VGT6)");
+        // 排障用：vofa 任务句柄。为 0 说明 osThreadNew 失败（堆不够）。
+        log_inf("vofa task=%p", (void*)vofaTaskHandle);
+        log_inf("vofa mode=%d sent=%lu fail=%lu last_rc=%lu",
+                VofaGetMode(),
+                static_cast<unsigned long>(VofaSentFrames()),
+                static_cast<unsigned long>(VofaFailedFrames()),
+                static_cast<unsigned long>(VofaLastResult()));
     }
 
     void cmd_imu()
@@ -80,6 +94,49 @@ namespace shell_system
                 static_cast<double>(s.euler_angle.yaw));
     }
 
+    // 手动重标定陀螺零偏：必须在车完全静止时发，由 ins 任务真正执行。
+    void cmd_imu_cal()
+    {
+        const auto ch = state::get<ChassisState>();
+        float max_speed = 0.0f;
+        for (const float speed : ch.speed_rad_s)
+        {
+            const float mag = std::fabs(speed);
+            if (mag > max_speed) max_speed = mag;
+        }
+        if (max_speed > 0.5f)
+        {
+            log_wrn("[imu_cal] wheels still moving (max %.2f rad/s), stop first",
+                    static_cast<double>(max_speed));
+        }
+        RequestImuCalibration();
+        log_inf("[imu_cal] requested; ins task re-zeroes the gyro when still");
+    }
+
+    // VOFA+ JustFloat 数据流开关（只有 SC5 功率 16 通道）。
+    // 注意：VOFA 与 Shell 共用 USB CDC（COM21），打开后 shell 输出会变成乱码，
+    // 这是硬件层面的限制（同一个 CDC 端点），不是 bug。
+    void cmd_vofa(std::string_view mode)
+    {
+        if (mode == "off")
+        {
+            VofaSetMode(0);
+            log_inf("[vofa] OFF: shell console restored");
+        }
+        else if (mode == "on" || mode == "power")
+        {
+            VofaSetMode(1);
+            log_inf("[vofa] ON: 16ch power stream @50 Hz on UART10, shell is garbled now");
+            log_inf("       ch0-3 cmd_raw, ch4-7 rotor_rpm, ch8 P_pred_init,");
+            log_inf("       ch9 P_pred_lim, ch10 P_target, ch11 chassis_power,");
+            log_inf("       ch12 motor_power, ch13 vbat, ch14 scale, ch15 was_limited");
+        }
+        else
+        {
+            log_err("[vofa] usage: vofa on | off");
+        }
+    }
+
     void cmd_can_diag()
     {
         FDCAN_HandleTypeDef* buses[] = {&hfdcan1, &hfdcan2, &hfdcan3};
@@ -87,11 +144,15 @@ namespace shell_system
         for (auto* bus : buses)
         {
             const auto d = motor::MotorBase::snapshotCanBusDiag(bus);
-            log_inf("FDCAN%u registered=%" PRIu32 " tx_ok=%" PRIu32 " tx_fail=%" PRIu32
+            log_inf("FDCAN%u motors=%" PRIu32 " cbs=%" PRIu32 " alive=%u guard=%" PRIu32
+                    " tx_ok=%" PRIu32 " tx_fail=%" PRIu32
                     " rx_irq=%" PRIu32 " rx_msg=%" PRIu32 " rx_unknown=%" PRIu32
                     " lec=%" PRIu32 " bus_off=%" PRIu32 " tec=%" PRIu32 " rec=%" PRIu32,
                     ++number,
-                    motor::MotorBase::registeredCount(bus),
+                    motor::MotorBase::registeredMotorCount(bus),
+                    motor::MotorBase::registeredCallbackCount(bus),
+                    motor::MotorBase::rxSeen(bus) ? 1U : 0U,
+                    motor::MotorBase::txGuardLeftMs(bus),
                     d.tx_ok, d.tx_fail, d.rx_irq, d.rx_msg, d.rx_unknown,
                     d.lec, d.bus_off, d.tx_error_cnt, d.rx_error_cnt);
         }
@@ -107,7 +168,7 @@ namespace shell_system
         osDelay(1000U);
 
         unsigned number = 0;
-        log_inf("CAN 速率（清零后 1 s 计数 = 帧/秒）:");
+        log_inf("CAN rate (1 s window after reset):");
         for (auto* bus : buses)
         {
             const auto d = motor::MotorBase::snapshotCanBusDiag(bus);
@@ -137,6 +198,7 @@ namespace shell_system
             log_inf("[Buzzer] times must be 1..15 and duration 1..511 ms");
             return;
         }
+        chassis_cmd::noteAlarmSource(4);
         const auto status = cmd::push(BuzzerCmd{
             .tone     = static_cast<std::uint16_t>(tone),
             .times    = static_cast<std::uint16_t>(times),

@@ -142,6 +142,17 @@ namespace chassis_cmd
     void setPosHold(bool on);
     [[nodiscard]] bool posHold();
 
+    // 报警声总开关（buzzer on|off，默认 ON）。只静音蜂鸣，保护动作不受影响。
+    void setAlarmSound(bool on);
+    [[nodiscard]] bool alarmSound();
+
+    // 蜂鸣来源诊断：哪个模块最后一次往蜂鸣队列塞了命令、一共塞了多少次。
+    // 1 = fault 2 = supercap 3 = melody(遥控) 4 = shell
+    void noteAlarmSource(std::uint8_t source);
+    [[nodiscard]] std::uint8_t lastAlarmSource();
+    [[nodiscard]] std::uint32_t alarmPushCount();
+    [[nodiscard]] const char* alarmSourceName(std::uint8_t source);
+
     // 航向补偿是否跟随档位（默认 ON：只有 S 档自动开）。关掉后由 yaw_switch 决定
     void setYawFollow(bool on);
     [[nodiscard]] bool yawFollow();

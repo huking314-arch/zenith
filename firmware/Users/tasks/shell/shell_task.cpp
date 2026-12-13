@@ -27,6 +27,8 @@ namespace
         // 系统 / 硬件
         windshell::make_command<cmd_sys_info>   ("info",         "info"),
         windshell::make_command<cmd_imu>         ("imu",          "imu"),
+        windshell::make_command<cmd_imu_cal>     ("imu_cal",      "imu_cal  (re-zero gyro bias, must be still)"),
+        windshell::make_command<cmd_vofa>        ("vofa",         "vofa on|off  (16ch power stream, shell garbled)"),
         windshell::make_command<cmd_can_diag>    ("can_diag",     "can_diag"),
         windshell::make_command<cmd_can_rate>    ("can_rate",     "can_rate  (reset counters, measure 1 s)"),
         windshell::make_command<cmd_power_status>("power_status", "power_status"),
@@ -78,6 +80,18 @@ namespace
         windshell::make_command<cmd_spin_wave>    ("spin_wave",    "spin_wave const|sine|bias"),
         windshell::make_command<cmd_spin_rate>    ("spin_rate",    "spin_rate <rad_per_s>"),
         windshell::make_command<cmd_spin_sine>    ("spin_sine",    "spin_sine <amp_rad_s> <freq_hz>"),
+        // 超电（FDCAN2）
+        windshell::make_command<cmd_cap>              ("cap",          "cap  (supercap status)"),
+        windshell::make_command<cmd_cap_set>          ("cap_set",      "cap_set <en 0|1> <limit_w>  (DATA[2] = referee limit)"),
+        windshell::make_command<cmd_cap_power>        ("cap_power",    "cap_power <watts>  (MANUAL P_target, NOT DATA[2])"),
+        windshell::make_command<cmd_cap_auto>         ("cap_auto",     "cap_auto on|off  (P_target = DATA[2] + boost)"),
+        windshell::make_command<cmd_cap_gear>         ("cap_gear",     "cap_gear on|off  (boost gear, also pause btn)"),
+        windshell::make_command<cmd_cap_boost>        ("cap_boost",    "cap_boost <watts>  (boost amount, default 30)"),
+        windshell::make_command<cmd_cap_power_status> ("cap_pwr_stat", "cap_pwr_stat  (last power limiter cycle snapshot)"),
+        windshell::make_command<cmd_cap_alarm>        ("cap_alarm",    "cap_alarm on|off  (beep every 2 s while offline)"),
+        windshell::make_command<cmd_buzzer>       ("sound",        "sound on|off  (mute all automatic alarms)"),
+        windshell::make_command<cmd_buzz>         ("buzz",         "buzz  (buzzer queue and last alarm source)"),
+        windshell::make_command<cmd_island>       ("island",       "island  (show island motor status)"),
         // ---- 机械臂组在此行下方追加 cmd 条目 ----
     };
 

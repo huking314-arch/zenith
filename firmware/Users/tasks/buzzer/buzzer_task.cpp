@@ -32,25 +32,8 @@ extern "C" void StartBuzzerTask(void* argument)
 
     uint32_t last_wake_time = osKernelGetTickCount();
 
-    // Test: Add some BuzzerCmd to the queue for testing
-    {
-        constexpr BuzzerCmd startup_cmds[] = {
-            {.tone = 1, .times = 1, .duration = 500},
-            {.tone = 1, .times = 1, .duration = 150},
-            {.tone = 3, .times = 1, .duration = 225},
-            {.tone = 5, .times = 1, .duration = 225},
-            {.tone = 6, .times = 1, .duration = 225},
-            {.tone = 5, .times = 1, .duration = 100},
-            {.tone = 6, .times = 1, .duration = 225},
-            {.tone = 5, .times = 1, .duration = 100},
-            {.tone = 3, .times = 1, .duration = 100},
-        };
-
-        for (const auto& cmd : startup_cmds)
-        {
-            cmd::push(cmd, 0, 0); // 非阻塞：队列满就丢，绝不能在这里死等（会卡死自己的消费循环）
-        }
-    }
+    // 开机测试音已移除：它只是调试遗留，每次上电都会响 9 声，容易和真正的报警混淆。
+    // 需要自检音时用 shell 命令：buzzer <tone> <times> <duration>
 
     /* Infinite loop */
     for (;;)

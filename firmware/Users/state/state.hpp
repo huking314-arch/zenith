@@ -124,6 +124,29 @@ struct CustomControllerState
 };
 static_assert(std::is_trivially_copyable_v<CustomControllerState>);
 
+// 超电 Plus（FDCAN2，控制帧 0x001 / 反馈帧 0x100）。
+// 字段对应手册 0x100 表：[0]可用 [1]状态 [2]能量% [3]电机功率÷2 [4]电压×10 [5]Chassis功率
+// online 只看 CAN 是否在 200 ms 内回帧；available 是超电自报的"可用"。
+struct SuperCapState
+{
+    bool online;
+    bool available;
+    uint8_t status_code;
+    uint8_t energy_pct;
+    uint16_t motor_power_w;   // 已 <<1 还原（0..500 W）
+    float vbat_v;             // 已 /10 还原（V）
+    uint8_t chassis_power_w;  // 超电自报的底盘功率（0..255 W）
+    uint32_t last_rx_ms;
+    uint32_t rx_count;
+    uint32_t tx_count;
+    uint32_t max_gap_ms;      // 相邻两帧 0x100 的最大间隔（正常约 5 ms）
+    uint32_t loss_count;      // 间隔 > 200 ms 的次数（通信抖动计数）
+    uint8_t tx_enable;
+    uint8_t tx_power_limit_w;
+    std::array<uint8_t, 8> raw;  // 最近一帧原始字节，排障时对照手册
+};
+static_assert(std::is_trivially_copyable_v<SuperCapState>);
+
 // Board LED target. The shell only publishes the requested colour here; the led
 // task owns SPI6 and is the single writer of the WS2812 hardware.
 struct LedState
@@ -166,5 +189,25 @@ struct ChassisCommandState
     float spin_cap;
 };
 static_assert(std::is_trivially_copyable_v<ChassisCommandState>);
+
+// 功率限制器每周期发布的观测量（SC4）。
+// DATA[2] 恒为裁判功率上限（SuperCapState::tx_power_limit_w）；
+// P_target 随档位/缓冲能量变化，是限制器的输入，两者是不同的量。
+struct PowerLimitState
+{
+    float p_target_w;           // 本周期功率限制器目标（W）
+    float p_pred_initial_w;     // 限制前四轮预测总功率（W）
+    float p_pred_limited_w;     // 限制后四轮预测总功率（W）
+    float scale_factor;         // 本周期缩放系数（1.0 = 未限）
+    bool  was_limited;          // 本周期是否触发了限幅
+    std::array<float, 4> cmd_raw;     // 进入限制器前的原始电流（C620 raw）
+    std::array<float, 4> limited_raw; // 限制器输出的电流（C620 raw）
+    // SC4 自动模式观测量
+    float p_ref_w;              // DATA[2]：裁判底盘功率上限（W）
+    float boost_eff_w;          // 本周期实际生效的加速量（W，含能量门限）
+    float energy_pct;           // 超电能量百分比（0~100）
+    uint32_t timestamp_ms;
+};
+static_assert(std::is_trivially_copyable_v<PowerLimitState>);
 
 #endif //ZENITH_STATE_HPP
