@@ -37,6 +37,10 @@ uint8_t init(bool calibrate = false);
 void read();
 const ImuData& data();
 
+// 静止零偏重标定：重新采 400 次陀螺并刷新 gyro_offset（含温漂）。
+// 会阻塞约 10~20 ms，只能在车确实静止时调用（ins 任务负责判断）。
+void calibrate_offset();
+
 } // namespace bmi088
 
 #endif //INC_4PI_BMI088_HPP

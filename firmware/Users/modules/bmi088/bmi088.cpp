@@ -307,7 +307,7 @@ namespace
         return local_error;
     }
 
-    void calibrate_offset()
+    void calibrate_offset_impl()
     {
         constexpr int sample_count = 400;
         float gyro_sum[3] = {0.0f, 0.0f, 0.0f};
@@ -370,6 +370,12 @@ namespace
 
 namespace bmi088
 {
+    // 对外的静止零偏标定入口：转发到文件内的实现（会阻塞十余毫秒）。
+    void calibrate_offset()
+    {
+        calibrate_offset_impl();
+    }
+
     uint8_t init(const bool calibrate)
     {
         accel_cs(false);
@@ -388,7 +394,7 @@ namespace bmi088
 
         if (calibrate)
         {
-            calibrate_offset();
+            calibrate_offset_impl();
         }
 
         g_initialized = (g_error == NO_ERROR);

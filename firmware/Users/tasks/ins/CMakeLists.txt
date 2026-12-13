@@ -5,4 +5,5 @@ target_link_libraries(zenith_ins_task PUBLIC
         zenith_algo
         bmi088
         zenith_state
+        logging
 )
