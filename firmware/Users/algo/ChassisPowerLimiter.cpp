@@ -29,9 +29,17 @@ float ChassisPowerLimiter::predictWheelPowerW(const float raw_current,
         !finite(m_params.ktorquerpm) || !finite(m_params.ki2) ||
         !finite(m_params.kw2) || !finite(m_params.cidlew))
         return 0.0f;
-    return m_params.ktorquerpm * raw_current * rotor_rpm +
-           m_params.ki2 * raw_current * raw_current +
-           m_params.kw2 * rotor_rpm * rotor_rpm + m_params.cidlew;
+    const float base = m_params.ktorquerpm * raw_current * rotor_rpm +
+                       m_params.ki2 * raw_current * raw_current +
+                       m_params.kw2 * rotor_rpm * rotor_rpm + m_params.cidlew;
+    const float width = std::max(0.0f, m_params.segmentblendwidthw);
+    const float blend = width > 0.0f
+        ? std::clamp((base - m_params.segmentthresholdw) / width, 0.0f, 1.0f)
+        : (base >= m_params.segmentthresholdw ? 1.0f : 0.0f);
+    const float high = m_params.ktorquerpm * raw_current * rotor_rpm +
+                       m_params.highki2 * raw_current * raw_current +
+                       m_params.highkw2 * rotor_rpm * rotor_rpm + m_params.highcidlew;
+    return base + blend * (high - base);
 }
 
 float ChassisPowerLimiter::solveCurrent(const float rotor_rpm,
@@ -41,10 +49,16 @@ float ChassisPowerLimiter::solveCurrent(const float rotor_rpm,
         !finite(m_params.ki2) || m_params.ki2 <= 0.0f)
         return 0.0f;
 
-    const float a = m_params.ki2;
+    const float width = std::max(0.0f, m_params.segmentblendwidthw);
+    const float blend = width > 0.0f
+        ? std::clamp((target_power_w - m_params.segmentthresholdw) / width, 0.0f, 1.0f)
+        : (target_power_w >= m_params.segmentthresholdw ? 1.0f : 0.0f);
+    const float a = m_params.ki2 + blend * (m_params.highki2 - m_params.ki2);
+    const float kw2 = m_params.kw2 + blend * (m_params.highkw2 - m_params.kw2);
+    const float cidle = m_params.cidlew + blend * (m_params.highcidlew - m_params.cidlew);
+    if (a <= 0.0f || !finite(a)) return 0.0f;
     const float b = m_params.ktorquerpm * rotor_rpm;
-    const float c = m_params.kw2 * rotor_rpm * rotor_rpm +
-                    m_params.cidlew - target_power_w;
+    const float c = kw2 * rotor_rpm * rotor_rpm + cidle - target_power_w;
     const float discriminant = b * b - 4.0f * a * c;
     float result = 0.0f;
 

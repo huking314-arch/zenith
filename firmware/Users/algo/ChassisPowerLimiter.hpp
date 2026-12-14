@@ -22,6 +22,13 @@ struct MotorPowerModelParams {
     float ki2{5.5169e-8f};
     float kw2{3.5757e-8f};
     float cidlew{0.05f};
+    // Optional continuous high-power calibration. Defaults equal the base
+    // model, so existing configurations retain identical behavior.
+    float highki2{5.5169e-8f};
+    float highkw2{6.421591e-7f};
+    float highcidlew{0.05f};
+    float segmentthresholdw{80.0f};
+    float segmentblendwidthw{20.0f};
     float maxrawcurrent{16000.0f};
 };
 

@@ -54,8 +54,17 @@ def load_csv(path: Path, target: str = "motor") -> np.ndarray:
                 vals.append(float(r.get("vbat_v", "0") or 0.0))
             except (TypeError, ValueError):
                 continue
-            if all(math.isfinite(x) for x in vals):
-                rows.append(vals)
+            if not all(math.isfinite(x) for x in vals):
+                continue
+            # 只保留"不限幅 + 有实际负载"的帧：限幅帧的 cmd 是限幅前电流，
+            # 与实测功率不对应；静止帧功率≈0 会污染截距。
+            if r.get("was_limited", "0").strip() not in ("", "0", "0.0"):
+                continue
+            if abs(vals[8]) < 2.0:
+                continue
+            if max(abs(x) for x in vals[4:8]) < 200.0:
+                continue
+            rows.append(vals)
     if not rows:
         raise ValueError(f"{path}: 没有有效样本")
     arr = np.asarray(rows, dtype=np.float64)
@@ -83,25 +92,31 @@ def design(rpm: np.ndarray, cmd: np.ndarray):
     return iw, ii, nn
 
 
-def fit(data: np.ndarray, fit_kt: bool):
+def fit(data: np.ndarray, fit_kt: bool, use_kabs: bool = False):
     rpm, cmd, power = data[:, 0:4], data[:, 4:8], data[:, 8]
     iw, ii, nn = design(rpm, cmd)
+    ab = np.abs(KT_DEFAULT * iw)          # 机械功率绝对值（效率损耗项）
     if fit_kt:
-        A = np.column_stack([iw, ii, nn, np.full(len(power), 4.0)])
-        coef, *_ = np.linalg.lstsq(A, power, rcond=None)
+        cols = [iw, ii, nn] + ([ab] if use_kabs else []) + [np.full(len(power), 4.0)]
+        coef, *_ = np.linalg.lstsq(np.column_stack(cols), power, rcond=None)
         kt = coef[0]
+        coef = coef[1:]
     else:
         kt = KT_DEFAULT
-        A = np.column_stack([ii, nn, np.full(len(power), 4.0)])
-        coef, *_ = np.linalg.lstsq(A, power - kt * iw, rcond=None)
-    ki2, kw2, c_total = coef[-3], coef[-2], coef[-1]
-    return dict(kt=kt, ki2=ki2, kw2=kw2, c_total=c_total, c_idle=c_total / 4.0)
+        cols = [ii, nn] + ([ab] if use_kabs else []) + [np.full(len(power), 4.0)]
+        coef, *_ = np.linalg.lstsq(np.column_stack(cols), power - kt * iw, rcond=None)
+    ki2, kw2 = coef[0], coef[1]
+    kabs = coef[2] if use_kabs else 0.0
+    c_total = coef[-1]
+    return dict(kt=kt, ki2=ki2, kw2=kw2, kabs=kabs,
+                c_total=c_total, c_idle=c_total / 4.0)
 
 
 def predict(data: np.ndarray, p: dict) -> np.ndarray:
     rpm, cmd = data[:, 0:4], data[:, 4:8]
     iw, ii, nn = design(rpm, cmd)
-    return p["kt"] * iw + p["ki2"] * ii + p["kw2"] * nn + p["c_total"]
+    return (p["kt"] * iw + p["ki2"] * ii + p["kw2"] * nn
+            + p.get("kabs", 0.0) * np.abs(p["kt"] * iw) + p["c_total"])
 
 
 def metrics(actual: np.ndarray, pred: np.ndarray) -> dict:
@@ -176,6 +191,10 @@ def main() -> int:
     ap.add_argument("--no-outlier", action="store_true", help="关闭 IQR 异常值剔除")
     ap.add_argument("--target", choices=["motor", "chassis"], default="motor",
                     help="拟合目标列（默认 motor_power_w；超电关闭时用 chassis）")
+    ap.add_argument("--kabs", action="store_true",
+                    help="加入 k_abs·Σ|kt·I·rpm| 效率损耗项（第五个参数）")
+    ap.add_argument("--lag", type=int, default=-1,
+                    help="输入相对输出的帧位移；-1=自动扫描，0=不对齐，N=固定 N 帧")
     args = ap.parse_args()
 
     train_raw = load_csv(args.csv, args.target)
@@ -193,10 +212,18 @@ def main() -> int:
         train = train[:cut]
         print(f"按时间切分：训练 {len(train)} / 验证 {len(val)}")
 
-    params = fit(train, args.fit_kt)
+    params = fit(train, args.fit_kt, args.kabs)
     lag, rmses = align_lag(val, params)
     print("时延扫描 RMSE：" + "  ".join(f"lag{l}={r:.2f}" for l, r in enumerate(rmses)))
     print(f"最优时延 {lag} 帧" + ("（无需对齐）" if lag == 0 else "（验证集按此对齐评估）"))
+    if args.lag >= 0 and args.lag != lag:
+        lag = args.lag
+        print(f"使用命令行指定的 lag = {lag} 帧")
+
+    # 按对齐后的 lag 重新拟合训练集
+    if lag > 0:
+        train = np.column_stack([train[:-lag, :8], train[lag:, 8:10]])
+        params = fit(train, args.fit_kt, args.kabs)
 
     pred_tr = predict(train, params)
     mt = metrics(train[:, 8], pred_tr)
@@ -207,6 +234,14 @@ def main() -> int:
         pred_va = predict(val[:-lag], params)
         actual_va = val[lag:, 8]
     mv = metrics(actual_va, pred_va)
+
+    print("\n=== 分功率段残差 ===")
+    for lo, hi in ((0, 50), (50, 80), (80, 110), (110, 160), (160, 220)):
+        mask = (actual_va >= lo) & (actual_va < hi)
+        if mask.sum() >= 5:
+            e = pred_va[mask] - actual_va[mask]
+            print(f"  {lo:3d}-{hi:3d} W: n={int(mask.sum()):4d}  bias {e.mean():+7.2f}  "
+                  f"RMSE {np.sqrt((e ** 2).mean()):6.2f}  MAE {np.abs(e).mean():6.2f}")
 
     print("\n=== 拟合结果 ===")
     print(f"  kt    = {params['kt']:.9e}   (raw·rpm 基准)")
