@@ -11,9 +11,10 @@
 //
 // 输出走 UART10（115200 8N1），也就是无线调试器透传出来的 COM21 ——
 // 和 WindShell 是同一条物理链路，所以必须二选一（vofa on|off）。
-// 68 B/帧 ÷ (115200/10) ≈ 5.9 ms，所以用 50 Hz（占 30% 带宽）。
+// 96 B/帧 ÷ (115200/10) ≈ 8.3 ms。100 Hz 时占用约 83% 带宽，
+// 仍低于 UART10 的有效吞吐，满足 SC5 的 100--200 Hz 最低采样要求。
 //
-// 只保留 SC5 功率通道（16 ch），供功率模型参数拟合：
+// SC5 功率通道（23 ch），供功率模型参数拟合与外环观测：
 //   ch0..3   cmd_raw[0..3]     进入限幅器的 C620 原始电流（模型输入 I）
 //   ch4..7   rotor_rpm[0..3]   转子转速（模型输入 rpm）
 //   ch8      P_pred_initial    限幅前四轮预测总功率（W）
@@ -27,16 +28,21 @@
 //   ch16     energy_pct        超电能量百分比（0~100）
 //   ch17     p_ref_w           DATA[2] 裁判功率上限（W）
 //   ch18     boost_eff_w       本周期生效的加速量（W）
+//   ch19     t_ms              HAL_GetTick() 时间戳（ms，用于 CSV 时间对齐）
+//   ch20     p_meas_lpf_w      LPF 滤波后的裁判实测底盘功率（W）
+//   ch21     outer_correction_w 外环 PI 修正量（W，OFF 时=0）
+//   ch22     p_eff_w           外环输出功率目标（W，OFF 时=P_target）
 namespace
 {
-    constexpr size_t CHANNELS = 19;
+    constexpr size_t CHANNELS = 23;
     constexpr size_t TAIL_SIZE = 4;
     constexpr size_t FRAME_SIZE = CHANNELS * sizeof(float) + TAIL_SIZE;
 
     // JustFloat 帧尾：+Inf 的 IEEE754 表示。
     constexpr uint32_t FRAME_TAIL_WORD = 0x7F800000u;
-    constexpr uint32_t kPeriodMs = 20;              // 50 Hz（UART10 115200 的带宽约束）
-    constexpr uint32_t kTxTimeoutMs = 20;
+    constexpr uint32_t kPeriodMs = 10;              // idle polling delay
+    constexpr uint32_t kInterFrameDelayMs = 1;      // TX itself is about 8.3 ms at 115200 baud
+    constexpr uint32_t kTxTimeoutMs = 12;
 
     // 底盘减速比 + 输出轴 rad/s -> 转子 rpm
     constexpr float kGearRatio = 3591.0f / 187.0f;
@@ -78,6 +84,10 @@ namespace
         writeChannel(16, pl.energy_pct);
         writeChannel(17, pl.p_ref_w);
         writeChannel(18, pl.boost_eff_w);
+        writeChannel(19, static_cast<float>(HAL_GetTick()));   // t_ms
+        writeChannel(20, pl.p_meas_lpf_w);                     // LPF 实测功率
+        writeChannel(21, pl.outer_correction_w);               // 外环修正量
+        writeChannel(22, pl.p_eff_w);                          // 外环输出目标
     }
 } // namespace
 
@@ -133,6 +143,9 @@ extern "C" void StartVofaTask(void* argument)
             g_last_rc.store(static_cast<uint8_t>(rc), std::memory_order_relaxed);
         }
 
-        osDelay(kPeriodMs);
+        // Do not add a full 10 ms after the blocking UART transfer. That would
+        // reduce the effective rate to about 55 Hz. The transfer time defines
+        // the 100 Hz cadence, with a small yield between frames.
+        osDelay(kInterFrameDelayMs);
     }
 }

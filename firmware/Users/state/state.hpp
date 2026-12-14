@@ -209,6 +209,11 @@ struct PowerLimitState
     float boost_eff_w;          // 本周期实际生效的加速量（W，含能量门限）
     float energy_pct;           // 超电能量百分比（0~100）
     uint32_t timestamp_ms;
+    // SC5 实测功率外环（默认 OFF，Kp=Ki=0 时 correction=0，P_eff=P_target）
+    float p_eff_w;              // 外环输出功率目标，传给限制器（W）
+    float p_meas_lpf_w;         // LPF 滤波后的裁判实测底盘功率（W）
+    float outer_correction_w;   // PI 修正量（W，负值=降功率，正值=升功率）
+    bool  outer_loop_on;        // 外环是否开启
 };
 static_assert(std::is_trivially_copyable_v<PowerLimitState>);
 

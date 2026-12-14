@@ -10,16 +10,18 @@ namespace zenith::power {
 // four-wheel floor cannot be met physically, so limit() outputs zero current
 // and reports the model-predicted floor.
 //
-// SC5 实车拟合值（落地工况，见 firmware/docs/SC5_功率模型测绘.md）：
-//   ki2  → 等效绕组电阻 R = 0.0600 Ω，与 M3508 规格 0.06 Ω 吻合
-//   kw2  → 吸收 ESC 效率损耗（比台架空转值大），保证不低估
-//   cidlew → 落地静止实测 0.7~2.9 W 总，取 0.18 W/轮（拟合值）
-// 台架交叉验证（空转滑行 / 堵转扫描）记录在同一文档里。
+// SC5 实车拟合值（v3 采集：98 Hz、4421 有效样本、4~78 W，见
+// firmware/docs/SC5_功率模型测绘.md）：
+//   验证集（时间切分 25%）100 帧窗口 RMSE 3.79 W / MAE 3.52 W / bias +3.55 W
+//   ki2/kw2/C_total 全为正；等效 R = 0.0093 ohm（低于型号 0.06，铜损被
+//   kw2 项部分吸收）
+// ⚠ 适用范围：电机侧功率 4~78 W（本车电池 50 W 限功下的实际工作区间）。
+//   >80 W（如开加速档）未经验证，外出该区间请依赖 outer 慢速外环兜底。
 struct MotorPowerModelParams {
     float ktorquerpm{1.99688994e-6f};
-    float ki2{1.787858714e-7f};
-    float kw2{7.106088859e-7f};
-    float cidlew{0.1783498f};
+    float ki2{5.5169e-8f};
+    float kw2{3.5757e-8f};
+    float cidlew{0.05f};
     float maxrawcurrent{16000.0f};
 };
 

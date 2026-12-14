@@ -218,6 +218,7 @@ def main() -> int:
     print("\n=== 误差 ===")
     print(f"  训练集: MAE {mt['mae']:.2f}  RMSE {mt['rmse']:.2f}  peak {mt['peak']:.2f}  bias {mt['bias']:+.2f} W")
     print(f"  验证集: MAE {mv['mae']:.2f}  RMSE {mv['rmse']:.2f}  peak {mv['peak']:.2f}  bias {mv['bias']:+.2f} W")
+    physical_ok = params["ki2"] > 0 and params["kw2"] > 0 and params["c_total"] > 0
     ok_rmse = mv["rmse"] < 5.0
     print(f"  验收（验证集 RMSE < 5 W）：{'通过' if ok_rmse else '未通过'}")
 
@@ -238,7 +239,7 @@ def main() -> int:
 
     if args.plot:
         plot(actual_va, pred_va, args.plot, f"{args.csv.name} / validation")
-    return 0 if ok_rmse else 2
+    return 0 if (ok_rmse and physical_ok) else 2
 
 
 if __name__ == "__main__":

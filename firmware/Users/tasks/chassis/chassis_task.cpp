@@ -158,6 +158,15 @@ extern "C" void StartChassisTask(void*)
                     }
                 }
             }
+
+            // SC6：裁判在线状态 + 缓冲能量同步给超电安全模块（无论 cap_ref 开关）。
+            // setRefereeOnline / setBufferEnergy 影响 safety::evaluate 的裁判离线
+            // 回退路径，必须每次裁判 poll 后都更新，不能只在 cap_ref=ON 时才写。
+            {
+                const auto ref = state::get<RefereeState>();
+                supercap::setRefereeOnline(ref.online);
+                supercap::setBufferEnergy(static_cast<float>(ref.buffer_energy_j));
+            }
         }
 
         // UI 仪表盘由独立任务刷新，不在这里占用控制周期
@@ -411,12 +420,17 @@ extern "C" void StartChassisTask(void*)
                             state::get<ChassisState>().fault_active, slew_dt);
         const float p_target_now =
             std::max(0.0f, power_outer::applyW(std::max(0.0f, p_target_slew_w)));
-        pls.p_target_w   = p_target_now;
-        pls.p_ref_w      = static_cast<float>(supercap::powerLimit());
-        pls.boost_eff_w  = supercap::effectiveBoostW();
-        pls.energy_pct   = static_cast<float>(state::get<SuperCapState>().energy_pct);
-        pls.scale_factor = 1.0f;
-        pls.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
+        pls.p_target_w          = p_target_now;
+        pls.p_ref_w             = static_cast<float>(supercap::powerLimit());
+        pls.boost_eff_w         = supercap::effectiveBoostW();
+        pls.energy_pct          = static_cast<float>(state::get<SuperCapState>().energy_pct);
+        pls.scale_factor        = 1.0f;
+        pls.timestamp_ms        = static_cast<std::uint32_t>(HAL_GetTick());
+        // SC5 外环观测量默认值（drive_all 路径会覆盖）
+        pls.p_eff_w             = p_target_now;
+        pls.p_meas_lpf_w        = power_outer::diag().filtered_w;
+        pls.outer_correction_w  = -power_outer::trimW();   // 负号：trim 为正时降低目标
+        pls.outer_loop_on       = power_outer::enabled();
 
         // drive_all 分支：遥控/小陀螺，走功率限制器。
         static bool last_was_limited = false;
@@ -482,11 +496,16 @@ extern "C" void StartChassisTask(void*)
             // 4. 填入功率观测量（发布统一放在 if/else 之后）。
             pls.p_target_w       = p_target;
             pls.p_pred_initial_w = lim.predictedinitialpower_w;
-            pls.p_pred_limited_w = lim.predictedlimitedpower_w;
-            pls.scale_factor     = lim.scale_factor;
-            pls.was_limited      = lim.was_limited;
-            pls.cmd_raw          = cmd_raw;
-            pls.limited_raw      = lim.limitedrawcurrent;
+            pls.p_pred_limited_w    = lim.predictedlimitedpower_w;
+            pls.scale_factor        = lim.scale_factor;
+            pls.was_limited         = lim.was_limited;
+            pls.cmd_raw             = cmd_raw;
+            pls.limited_raw         = lim.limitedrawcurrent;
+            // SC5 外环观测量（drive_all 路径最终值）
+            pls.p_eff_w             = p_target_now;
+            pls.p_meas_lpf_w        = power_outer::diag().filtered_w;
+            pls.outer_correction_w  = -power_outer::trimW();
+            pls.outer_loop_on       = power_outer::enabled();
         }
         else
         {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把 VOFA JustFloat 原始采集（.bin）转成 SC5 拟合用的 CSV。
 
-自动识别 19 通道（旧）与 20 通道（新增 t_ms）两种帧格式。
+自动识别 19 通道（旧）、20 通道（带 t_ms）与 23 通道（SC5 完整诊断）帧格式。
 
 用法：
     python vofa_bin2csv.py out/vofa_fit.bin            # 生成同名 .csv
@@ -12,7 +12,7 @@
     chassis_power_w, p_pred_initial_w, p_pred_limited_w, p_target_w,
     energy_pct, was_limited
 
-注意：帧间隔由设备 50 Hz 定时器决定，经无线 DAP 桥后实测约 36~50 Hz，
+注意：SC5 帧间隔由设备 100 Hz 定时器决定，经无线 DAP 桥后应接近 100 Hz，
 因此 t_ms 只能来自固件的 t_ms 通道；旧格式（19 通道）没有时间戳，
 只能用帧号推算，脚本会在 stderr 提示。
 """
@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 TAIL = b"\x00\x00\x80\x7f"
-NOMINAL_HZ = 50.0
+NOMINAL_HZ = 100.0
 
 COLS_19 = (["cmd_raw0", "cmd_raw1", "cmd_raw2", "cmd_raw3"]
            + ["rpm0", "rpm1", "rpm2", "rpm3"]
@@ -48,7 +48,7 @@ def load_frames(path: Path):
             bad += 1
             continue
         n = len(payload) // 4
-        if n not in (19, 20):
+        if n not in (19, 20, 23):
             bad += 1
             continue
         vals = struct.unpack(f"<{n}f", payload)
@@ -69,7 +69,7 @@ def main() -> int:
         print(f"{path.name}: {len(frames)} 帧, 异常 {bad} 帧", file=sys.stderr)
         if not frames:
             continue
-        if len(frames[0]) == 20:
+        if len(frames[0]) in (20, 23):
             has_ts = True
         rows.extend(frames)
 
@@ -87,8 +87,8 @@ def main() -> int:
         fh.write(",".join(header) + "\n")
         t0 = None
         for i, v in enumerate(rows):
-            if has_ts and len(v) == 20:
-                t_ms = v[19]
+            if has_ts and len(v) in (20, 23):
+                t_ms = v[19] if len(v) == 23 else v[19]
                 if t0 is None:
                     t0 = t_ms
                 t_rel = t_ms - t0
