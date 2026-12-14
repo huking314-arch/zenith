@@ -18,6 +18,15 @@ void cmd_motor_stop();
 void cmd_stop();
 void cmd_estop();
 void cmd_resume();
+// 台架模式：bench on|off（遥控在线时也让 motor 命令生效）
+void cmd_bench(std::string_view mode);
+// SC5 慢速外环：outer on|off / outer_gain <kp> <ki> / outer_stat
+void cmd_pwr_outer(std::string_view mode);
+void cmd_pwr_outer_gain(float kp, float ki);
+void cmd_pwr_outer_stat();
+// SC6 裁判功率上限同步：cap_ref on|off / cap_ref_stat
+void cmd_cap_ref(std::string_view mode);
+void cmd_cap_ref_stat();
 void cmd_speed_limits(int esc, float integral_limit, float max_output);
 void cmd_pid(int esc, float kp, float ki, float kd);
 void cmd_speed_pid(int esc, float kp, float ki, float kd);

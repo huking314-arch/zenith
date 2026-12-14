@@ -89,6 +89,8 @@ struct ChassisState
     bool fault_active;
     // Milliseconds the wheels have been continuously healthy; 0 while faulty.
     uint32_t fault_healthy_ms;
+    // SC6 战术状态（zenith::tactical::State 的数值），带优先级与滞回
+    uint8_t tactical_state;
 };
 
 // The skeleton populates joint 0 only; check the online bit before using a joint.
@@ -209,5 +211,38 @@ struct PowerLimitState
     uint32_t timestamp_ms;
 };
 static_assert(std::is_trivially_copyable_v<PowerLimitState>);
+
+// 裁判系统（PM02 User 口 → USART1）。0x0201 RobotStatus / 0x0202 PowerHeatData。
+// chassis_power_limit_w 是 DATA[2] 的权威来源；chassis_power_w 是裁判实测的
+// Chassis 口功率，比我们的模型准，可用于闭环校正。
+struct RefereeState
+{
+    bool online;                    // 1 s 内收到过 0x0201
+
+    // 0x0201 RobotStatus
+    uint8_t  robot_id;
+    uint8_t  robot_level;
+    uint16_t current_hp;
+    uint16_t maximum_hp;
+    uint16_t chassis_power_limit_w;
+    uint8_t  chassis_output_on;     // Chassis 口是否 24 V 输出
+
+    // 0x0202 PowerHeatData
+    float    chassis_voltage_v;
+    float    chassis_current_a;
+    float    chassis_power_w;
+    uint16_t buffer_energy_j;
+
+    // 诊断
+    uint32_t rx_bytes;
+    uint32_t rx_bursts;
+    uint32_t robot_status_frames;
+    uint32_t power_heat_frames;
+    uint32_t ring_overflow;
+    uint32_t push_errors;
+    uint32_t robot_status_age_ms;
+    uint32_t power_heat_age_ms;
+};
+static_assert(std::is_trivially_copyable_v<RefereeState>);
 
 #endif //ZENITH_STATE_HPP

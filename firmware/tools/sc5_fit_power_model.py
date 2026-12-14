@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""SC5：从落地工况 CSV 拟合 M3508 四轮功率模型，并在独立验证集上评估。
+
+模型（与固件 ChassisPowerLimiter 一致，I 用 C620 raw 计数，n 用转子 rpm）：
+
+    P = kt·Σ(I_i·n_i) + k_i2·ΣI_i² + k_w2·Σn_i² + 4·c_idle_w
+
+    kt 固定为型号值（也可 --fit-kt 一起拟合）
+    k_i2 / k_w2 / C_total 用最小二乘求解，c_idle_w = C_total / 4
+
+说明：
+  * 若你的模型用角速度 ω(rad/s)，则 k_w2(ω) = k_w2(rpm) × (60/2π)² ≈ 91.19 × k_w2(rpm)。
+    本脚本默认 rpm 基准（与固件一致），并同时打印 ω 基准值。
+  * 训练/验证集按时间段切分（默认前 80% 训练），比随机切分更接近"换一段路"的真实泛化。
+  * 异常值用 IQR 规则剔除；另做时延扫描（输入相对输出前移 0..4 帧）。
+
+用法：
+    python sc5_fit_power_model.py fit.csv
+    python sc5_fit_power_model.py train.csv val.csv     # 显式指定验证集
+    python sc5_fit_power_model.py fit.csv --plot out.png
+"""
+import argparse
+import csv
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+# 型号交叉项系数（转矩常数 × 单位换算），SC5 实车拟合验证偏差 0.08%
+KT_DEFAULT = 1.99688994e-6
+RPM_PER_RAD_S = 60.0 / (2.0 * math.pi)
+KW2_RPM_TO_OMEGA = (2.0 * math.pi / 60.0) ** 2  # k_w2(ω) = k_w2(rpm) * 91.19
+
+
+def load_csv(path: Path, target: str = "motor") -> np.ndarray:
+    """返回 N×10：rpm0..3, cmd0..3, 目标功率, vbat_v
+
+    target="motor"   用超电上报的 motor_power_w（关超电时可能为 0）
+    target="chassis" 用超电上报的 chassis_power_w（总底盘功率，更稳）
+    """
+    rows = []
+    col = "motor_power_w" if target == "motor" else "chassis_power_w"
+    with path.open(newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        need = [f"rpm_{i}" for i in range(4)] + [f"cmd_{i}" for i in range(4)]
+        missing = [c for c in need + [col] if c not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{path}: 缺列 {', '.join(missing)}")
+        for r in reader:
+            try:
+                vals = [float(r[c]) for c in need]
+                vals.append(float(r[col]))
+                vals.append(float(r.get("vbat_v", "0") or 0.0))
+            except (TypeError, ValueError):
+                continue
+            if all(math.isfinite(x) for x in vals):
+                rows.append(vals)
+    if not rows:
+        raise ValueError(f"{path}: 没有有效样本")
+    arr = np.asarray(rows, dtype=np.float64)
+    if target == "motor" and float(np.abs(arr[:, 8]).mean()) < 1.0:
+        raise ValueError(
+            f"{path}: motor_power_w 全为 0（超电关闭时该字段不输出），"
+            "请改用 --target chassis")
+    return arr
+
+
+def reject_outliers(data: np.ndarray) -> np.ndarray:
+    """IQR 剔除（按功率列），1.5×IQR 之外丢弃。"""
+    p = data[:, 8]
+    q1, q3 = np.percentile(p, [25, 75])
+    iqr = q3 - q1
+    lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+    keep = (p >= lo) & (p <= hi)
+    return data[keep]
+
+
+def design(rpm: np.ndarray, cmd: np.ndarray):
+    iw = (cmd * rpm).sum(axis=1)
+    ii = (cmd * cmd).sum(axis=1)
+    nn = (rpm * rpm).sum(axis=1)
+    return iw, ii, nn
+
+
+def fit(data: np.ndarray, fit_kt: bool):
+    rpm, cmd, power = data[:, 0:4], data[:, 4:8], data[:, 8]
+    iw, ii, nn = design(rpm, cmd)
+    if fit_kt:
+        A = np.column_stack([iw, ii, nn, np.full(len(power), 4.0)])
+        coef, *_ = np.linalg.lstsq(A, power, rcond=None)
+        kt = coef[0]
+    else:
+        kt = KT_DEFAULT
+        A = np.column_stack([ii, nn, np.full(len(power), 4.0)])
+        coef, *_ = np.linalg.lstsq(A, power - kt * iw, rcond=None)
+    ki2, kw2, c_total = coef[-3], coef[-2], coef[-1]
+    return dict(kt=kt, ki2=ki2, kw2=kw2, c_total=c_total, c_idle=c_total / 4.0)
+
+
+def predict(data: np.ndarray, p: dict) -> np.ndarray:
+    rpm, cmd = data[:, 0:4], data[:, 4:8]
+    iw, ii, nn = design(rpm, cmd)
+    return p["kt"] * iw + p["ki2"] * ii + p["kw2"] * nn + p["c_total"]
+
+
+def metrics(actual: np.ndarray, pred: np.ndarray) -> dict:
+    e = pred - actual
+    return dict(mae=float(np.abs(e).mean()), rmse=float(np.sqrt((e ** 2).mean())),
+                peak=float(np.abs(e).max()), bias=float(e.mean()), n=len(e))
+
+
+def align_lag(data: np.ndarray, p: dict, max_lag: int = 4):
+    """扫描输入相对输出的滞后帧数，返回 (最优 lag, 各 lag 的 RMSE)。"""
+    rpm, cmd, power = data[:, 0:4], data[:, 4:8], data[:, 8]
+    iw, ii, nn = design(rpm, cmd)
+    out = []
+    for lag in range(max_lag + 1):
+        if lag == 0:
+            pred = p["kt"] * iw + p["ki2"] * ii + p["kw2"] * nn + p["c_total"]
+            rmse = float(np.sqrt(((pred - power) ** 2).mean()))
+        else:
+            pred = p["kt"] * iw[:-lag] + p["ki2"] * ii[:-lag] + p["kw2"] * nn[:-lag] + p["c_total"]
+            rmse = float(np.sqrt(((pred - power[lag:]) ** 2).mean()))
+        out.append(rmse)
+    return int(np.argmin(out)), out
+
+
+def plot(actual: np.ndarray, pred: np.ndarray, path: Path, title: str):
+    """用 PIL 出图（环境无 matplotlib）。"""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        print("PIL 不可用，跳过绘图", file=sys.stderr)
+        return
+    W, H, PAD = 1400, 820, 60
+    img = Image.new("RGB", (W, H), "white")
+    d = ImageDraw.Draw(img)
+    n = len(actual)
+    vmax = max(float(actual.max()), float(pred.max())) * 1.05 + 1.0
+
+    # 上：时间序列
+    d.rectangle([PAD, PAD, W - 40, PAD + 330], outline=(205, 205, 205))
+    d.text((PAD, PAD - 16), f"{title}: measured(black) vs fit(red)", fill=(0, 0, 0))
+    def px(i): return PAD + (W - 100) * i / max(1, n - 1)
+    def py(v): return PAD + 330 - (330 - 12) * min(v, vmax) / vmax
+    d.line([(px(i), py(actual[i])) for i in range(n)], fill=(0, 0, 0), width=1)
+    d.line([(px(i), py(pred[i])) for i in range(n)], fill=(210, 50, 50), width=1)
+
+    # 下：散点
+    top = PAD + 400
+    d.rectangle([PAD, top, W - 40, top + 300], outline=(205, 205, 205))
+    d.text((PAD, top - 16), "scatter: measured vs predicted [W]", fill=(0, 0, 0))
+    def sx(v): return PAD + (W - 100) * v / vmax
+    def sy(v): return top + 300 - (300 - 12) * v / vmax
+    for a, p in zip(actual, pred):
+        d.point((sx(a), sy(p)), fill=(40, 90, 210))
+    d.line([(sx(0), sy(0)), (sx(vmax), sy(vmax))], fill=(0, 0, 0), width=1)
+
+    m = metrics(actual, pred)
+    d.text((PAD, H - 40),
+           f"n={m['n']}  MAE={m['mae']:.2f} W  RMSE={m['rmse']:.2f} W  "
+           f"peak={m['peak']:.2f} W  bias={m['bias']:+.2f} W",
+           fill=(0, 0, 0))
+    img.save(path)
+    print(f"图已保存：{path}", file=sys.stderr)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("csv", type=Path, help="训练集 CSV（或唯一数据集）")
+    ap.add_argument("validation", nargs="?", type=Path, help="可选：独立验证集 CSV")
+    ap.add_argument("--fit-kt", action="store_true", help="同时拟合 kt（默认固定型号值）")
+    ap.add_argument("--train-ratio", type=float, default=0.8)
+    ap.add_argument("--plot", type=Path, help="输出对比图 PNG")
+    ap.add_argument("--no-outlier", action="store_true", help="关闭 IQR 异常值剔除")
+    ap.add_argument("--target", choices=["motor", "chassis"], default="motor",
+                    help="拟合目标列（默认 motor_power_w；超电关闭时用 chassis）")
+    args = ap.parse_args()
+
+    train_raw = load_csv(args.csv, args.target)
+    print(f"训练集原始样本 {len(train_raw)}")
+    train = train_raw if args.no_outlier else reject_outliers(train_raw)
+    print(f"异常值剔除后 {len(train)}（{len(train_raw)-len(train)} 个被丢弃）")
+
+    if args.validation:
+        val_raw = load_csv(args.validation, args.target)
+        val = val_raw if args.no_outlier else reject_outliers(val_raw)
+        print(f"独立验证集 {len(val)}")
+    else:
+        cut = max(1, int(len(train) * args.train_ratio))
+        val = train[cut:]
+        train = train[:cut]
+        print(f"按时间切分：训练 {len(train)} / 验证 {len(val)}")
+
+    params = fit(train, args.fit_kt)
+    lag, rmses = align_lag(val, params)
+    print("时延扫描 RMSE：" + "  ".join(f"lag{l}={r:.2f}" for l, r in enumerate(rmses)))
+    print(f"最优时延 {lag} 帧" + ("（无需对齐）" if lag == 0 else "（验证集按此对齐评估）"))
+
+    pred_tr = predict(train, params)
+    mt = metrics(train[:, 8], pred_tr)
+    if lag == 0:
+        pred_va = predict(val, params)
+        actual_va = val[:, 8]
+    else:
+        pred_va = predict(val[:-lag], params)
+        actual_va = val[lag:, 8]
+    mv = metrics(actual_va, pred_va)
+
+    print("\n=== 拟合结果 ===")
+    print(f"  kt    = {params['kt']:.9e}   (raw·rpm 基准)")
+    print(f"  k_i2  = {params['ki2']:.9e}")
+    print(f"  k_w2  = {params['kw2']:.9e}   (rpm 基准；ω 基准 {params['kw2']*KW2_RPM_TO_OMEGA:.6e})")
+    print(f"  C_total = {params['c_total']:.4f} W")
+    print(f"  c_idle_w = {params['c_idle']:.4f} W/轮")
+
+    print("\n=== 误差 ===")
+    print(f"  训练集: MAE {mt['mae']:.2f}  RMSE {mt['rmse']:.2f}  peak {mt['peak']:.2f}  bias {mt['bias']:+.2f} W")
+    print(f"  验证集: MAE {mv['mae']:.2f}  RMSE {mv['rmse']:.2f}  peak {mv['peak']:.2f}  bias {mv['bias']:+.2f} W")
+    ok_rmse = mv["rmse"] < 5.0
+    print(f"  验收（验证集 RMSE < 5 W）：{'通过' if ok_rmse else '未通过'}")
+
+    print("\n=== 物理合理性 ===")
+    for name, val_, cond in (("k_i2 > 0", params["ki2"], params["ki2"] > 0),
+                             ("k_w2 > 0", params["kw2"], params["kw2"] > 0),
+                             ("C_total > 0", params["c_total"], params["c_total"] > 0)):
+        print(f"  {name:<12} {val_:.6e}  {'OK' if cond else 'FAIL'}")
+    if params["ki2"] > 0:
+        r_phase = params["ki2"] * (819.2 ** 2) / 2.0
+        print(f"  等效绕组电阻 R ≈ {r_phase:.4f} Ω（M3508 规格约 0.06 Ω）")
+
+    print("\n=== 可粘贴到 ChassisPowerLimiter.hpp ===")
+    print(f"    float ktorquerpm{{{params['kt']:.9e}f}};")
+    print(f"    float ki2{{{params['ki2']:.9e}f}};")
+    print(f"    float kw2{{{params['kw2']:.9e}f}};")
+    print(f"    float cidlew{{{params['c_idle']:.6e}f}};")
+
+    if args.plot:
+        plot(actual_va, pred_va, args.plot, f"{args.csv.name} / validation")
+    return 0 if ok_rmse else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

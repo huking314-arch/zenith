@@ -11,6 +11,7 @@
 #include "island.hpp"
 #include "logging.h"
 #include "main.h"
+#include "power_outer.hpp"
 #include "state.hpp"
 #include "supercap.hpp"
 #include <array>
@@ -167,9 +168,12 @@ namespace shell_chassis
     void cmd_motor(int esc, int milliamps)
     {
         if (esc < 1 || esc > 4) { log_err("[motor] esc must be 1..4"); return; }
-        if (milliamps < -1000 || milliamps > 1000)
+        if (milliamps < -10000 || milliamps > 10000)
         {
-            log_err("[motor] |milliamps| must be <= 1000 for bench testing");
+            // 台架用：SC5 堵转实验需要 2~8 A 才能把功率信号拉到可测范围
+            // （1 A 时四轮合计只有约 0.3 W，低于超电 1 W 的量化精度）。
+            // C620 额定 20 A，10 A 上限对短时台架试验是安全的。
+            log_err("[motor] |milliamps| must be <= 10000 for bench testing");
             return;
         }
         if (chassis_cmd::isEmergencyStopped())
@@ -266,9 +270,100 @@ namespace shell_chassis
         log_inf("[resume] emergency stop cleared; use motor/motor_vel to drive again");
     }
 
-    void cmd_speed_limits(int esc, float integral_limit, float max_output)
+    // 台架模式：遥控在线时也让 bench 命令生效（SC5 堵转/空转实验用）
+    void cmd_bench(std::string_view mode)    {
+        if (mode == "on")
+        {
+            chassis_cmd::setBenchOverride(true);
+            log_wrn("[bench] ON: remote ignored, motor/motor_vel commands take effect");
+        }
+        else if (mode == "off")
+        {
+            chassis_cmd::setBenchOverride(false);
+            log_inf("[bench] OFF: remote control restored");
+        }
+        else
+        {
+            log_err("[bench] usage: bench on | off");
+        }
+    }
+
+    // ---- SC5 慢速外环 -------------------------------------------------------
+    void cmd_pwr_outer(std::string_view mode)
     {
-        if (esc < 0 || esc > 4) { log_err("[speed_limits] esc must be 0..4"); return; }
+        if (mode == "on")
+        {
+            power_outer::setEnabled(true);
+            log_inf("[outer] ON: slow PI trims P_target by measured cap power (limit +-15 W)");
+        }
+        else if (mode == "off")
+        {
+            power_outer::setEnabled(false);
+            log_inf("[outer] OFF: pure model feed-forward");
+        }
+        else
+        {
+            log_err("[outer] usage: outer on | off");
+            return;
+        }
+        const auto d = power_outer::diag();
+        log_inf("[outer] trim=%.2f W  err=%.2f W  filtered=%.1f W  kp=%.3f ki=%.4f",
+                static_cast<double>(d.trim_w), static_cast<double>(d.error_w),
+                static_cast<double>(d.filtered_w),
+                static_cast<double>(power_outer::kp()),
+                static_cast<double>(power_outer::ki()));
+    }
+
+    void cmd_pwr_outer_gain(float kp, float ki)
+    {
+        power_outer::setGains(kp, ki);
+        log_inf("[outer] gains kp=%.3f ki=%.4f",
+                static_cast<double>(power_outer::kp()),
+                static_cast<double>(power_outer::ki()));
+    }
+
+    void cmd_pwr_outer_stat()
+    {
+        const auto d = power_outer::diag();
+        log_inf("[outer] %s  trim=%+.2f W  err=%+.2f W  filtered=%.1f W  valid=%u",
+                power_outer::enabled() ? "ON" : "OFF",
+                static_cast<double>(d.trim_w), static_cast<double>(d.error_w),
+                static_cast<double>(d.filtered_w), d.valid ? 1U : 0U);
+    }
+
+    // SC6：裁判功率上限同步开关 + 状态查询
+    void cmd_cap_ref(std::string_view mode)
+    {
+        if (mode == "on")
+        {
+            chassis_cmd::setRefLimitEnabled(true);
+            log_inf("[cap_ref] ON: DATA[2] = min(referee, %u W), only lowers",
+                    static_cast<unsigned>(chassis_def::kTeamChassisLimitW));
+        }
+        else if (mode == "off")
+        {
+            chassis_cmd::setRefLimitEnabled(false);
+            log_inf("[cap_ref] OFF: DATA[2] follows cap_set only");
+        }
+        else
+        {
+            log_err("[cap_ref] usage: cap_ref on | off   (status: cap_ref_stat)");
+        }
+    }
+
+    void cmd_cap_ref_stat()
+    {
+        const auto ref = state::get<RefereeState>();
+        log_inf("[cap_ref] %s  referee=%s limit=%u W  team_cap=%u W  DATA[2]=%u W",
+                chassis_cmd::refLimitEnabled() ? "ON" : "OFF",
+                ref.online ? "online" : "offline",
+                static_cast<unsigned>(ref.chassis_power_limit_w),
+                static_cast<unsigned>(chassis_def::kTeamChassisLimitW),
+                static_cast<unsigned>(supercap::powerLimit()));
+    }
+
+    void cmd_speed_limits(int esc, float integral_limit, float max_output)
+    {        if (esc < 0 || esc > 4) { log_err("[speed_limits] esc must be 0..4"); return; }
         if (integral_limit < 0.0f || integral_limit > 100.0f)
         {
             log_err("[speed_limits] integral_limit must be 0..100");

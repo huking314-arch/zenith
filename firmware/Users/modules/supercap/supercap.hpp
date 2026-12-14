@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fdcan.h"
+#include "supercap_safety.hpp"
 
 #include <cstdint>
 
@@ -65,4 +66,8 @@ namespace supercap
     /// 本周期真正给功率限制器用的目标值。
     /// 自动模式：DATA[2] + effectiveBoostW()；手动模式：pTarget()。
     [[nodiscard]] float effectivePTarget();
+
+    void setRefereeLimit(float watts);
+    void setRefereeOnline(bool online);
+    void setBufferEnergy(float joules);
 }

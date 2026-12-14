@@ -4,6 +4,7 @@
 #include "chassis_remote.hpp"
 #include "chassis_cmd.hpp"
 #include "chassis_def.hpp"
+#include "tactical_state.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
 #include "dji_m3508.hpp"
@@ -165,6 +166,12 @@ bool step(State& s,
         g_spin_cap_dbg = 0.0f;
     }
 
+    // ---- 台架模式优先 -------------------------------------------------------
+    // shell `bench on` 打开后，直接让出控制权，让 chassis_task 走 bench 命令
+    // 分支（motor / motor_vel）。否则遥控在线时台架实验无法下发电流。
+    if (chassis_cmd::benchOverride())
+        return false;
+
     // ---- wall_flip 优先 -----------------------------------------------------
     if (handleWallFlip(wheels, snapshot, dt_s, now_ms))
         return true;
@@ -273,7 +280,18 @@ bool step(State& s,
 
         // S 档下暂停键：切换"超电加速档"（P_target = DATA[2] + boost）。
         // 只在自动模式下有意义；能量门限由 supercap::effectiveBoostW() 处理。
-        if (pause_edge && remote.switch_state == chassis_def::kChassisSwitch)
+        //
+        // SC6：战术状态禁止时在**遥控层**就拒绝，而不是只让安全层把 boost 收敛
+        // 成 0（否则界面上还在显示 BOOST，操作者会以为已经切了档）。
+        const auto tac_now = static_cast<zenith::tactical::State>(snapshot.tactical_state);
+        if (pause_edge && zenith::tactical::gearLocked(tac_now))
+        {
+            log_wrn("[cap] boost gear ignored: tactical state %s",
+                    zenith::tactical::name(tac_now));
+            chassis_cmd::noteAlarmSource(3);
+            (void)cmd::push(BuzzerCmd{.tone = 2, .times = 2, .duration = 60});
+        }
+        else if (pause_edge && remote.switch_state == chassis_def::kChassisSwitch)
         {
             const bool next = !supercap::boostEnabled();
             supercap::setBoostEnabled(next);

@@ -1,4 +1,4 @@
-﻿// 系统 / 硬件 Shell 命令实现。
+// 系统 / 硬件 Shell 命令实现。
 // 底盘相关命令在 cmds_chassis.cpp。
 
 #include "cmds_system.hpp"
@@ -12,6 +12,8 @@
 #include "motor_base.hpp"
 #include "power.hpp"
 #include "state.hpp"
+#include "ui_dashboard.hpp"
+#include "ui_draw.hpp"
 #include "vt_remote.hpp"
 #include "ins_task.hpp"
 #include <cinttypes>
@@ -113,7 +115,7 @@ namespace shell_system
         log_inf("[imu_cal] requested; ins task re-zeroes the gyro when still");
     }
 
-    // VOFA+ JustFloat 数据流开关（只有 SC5 功率 16 通道）。
+    // VOFA+ JustFloat 数据流开关（SC4/SC5 功率 19 通道）。
     // 注意：VOFA 与 Shell 共用 USB CDC（COM21），打开后 shell 输出会变成乱码，
     // 这是硬件层面的限制（同一个 CDC 端点），不是 bug。
     void cmd_vofa(std::string_view mode)
@@ -126,7 +128,7 @@ namespace shell_system
         else if (mode == "on" || mode == "power")
         {
             VofaSetMode(1);
-            log_inf("[vofa] ON: 16ch power stream @50 Hz on UART10, shell is garbled now");
+            log_inf("[vofa] ON: 19ch power stream @50 Hz on UART10, shell is garbled now");
             log_inf("       ch0-3 cmd_raw, ch4-7 rotor_rpm, ch8 P_pred_init,");
             log_inf("       ch9 P_pred_lim, ch10 P_target, ch11 chassis_power,");
             log_inf("       ch12 motor_power, ch13 vbat, ch14 scale, ch15 was_limited");
@@ -135,6 +137,81 @@ namespace shell_system
         {
             log_err("[vofa] usage: vofa on | off");
         }
+    }
+
+    // 自定义 UI 仪表盘：ui on|off|test
+    void cmd_ui(std::string_view arg)
+    {
+        if (arg == "on")
+        {
+            ui_dashboard::setEnabled(true);
+            log_inf("[ui] ON (10 Hz, 2 layers per tick on USART1)");
+        }
+        else if (arg == "off")
+        {
+            ui_dashboard::setEnabled(false);
+            log_inf("[ui] OFF");
+        }
+        else if (arg == "test")
+        {
+            ui_dashboard::selfTest();
+            log_inf("[ui] self-test frame sent (look for ZENITH UI on screen)");
+        }
+        else
+        {
+            log_err("[ui] usage: ui on | off | test");
+        }
+        log_inf("[ui] enabled=%u sent=%lu dropped=%lu",
+                ui_dashboard::enabled() ? 1U : 0U,
+                static_cast<unsigned long>(ui_dashboard::sentFrames()),
+                static_cast<unsigned long>(ui_dashboard::droppedFrames()));
+    }
+
+    // UI 发送链路诊断：ui_stat
+    void cmd_ui_stat()
+    {
+        const auto s = ui::stats();
+        log_inf("[ui] attempts=%lu ok=%lu fail=%lu aborts=%lu last_rc=%lu",
+                static_cast<unsigned long>(s.attempts),
+                static_cast<unsigned long>(s.ok),
+                static_cast<unsigned long>(s.fail),
+                static_cast<unsigned long>(s.aborts),
+                static_cast<unsigned long>(s.last_rc));
+        log_inf("  gState=%lu RxState=%lu dma_tx_linked=%u",
+                static_cast<unsigned long>(s.g_state),
+                static_cast<unsigned long>(s.rx_state),
+                s.dma_tx_linked ? 1U : 0U);
+    }
+
+    // 裁判系统状态（PM02 User 口 → USART1）。
+    // 先看 rx_bytes 是否在涨：涨 = 接线对了；不涨 = 电平/线序/裁判没发。
+    void cmd_referee()
+    {
+        const auto r = state::get<RefereeState>();
+
+        log_inf("[referee] %s   rx_bytes=%lu bursts=%lu  rs=%lu ph=%lu",
+                r.online ? "ONLINE" : "OFFLINE",
+                static_cast<unsigned long>(r.rx_bytes),
+                static_cast<unsigned long>(r.rx_bursts),
+                static_cast<unsigned long>(r.robot_status_frames),
+                static_cast<unsigned long>(r.power_heat_frames));
+        log_inf("  age: rs=%lu ms  ph=%lu ms   overflow=%lu push_err=%lu",
+                static_cast<unsigned long>(r.robot_status_age_ms),
+                static_cast<unsigned long>(r.power_heat_age_ms),
+                static_cast<unsigned long>(r.ring_overflow),
+                static_cast<unsigned long>(r.push_errors));
+        log_inf("  id=%u level=%u hp=%u/%u  chassis_limit=%u W  chassis_out=%u",
+                static_cast<unsigned>(r.robot_id),
+                static_cast<unsigned>(r.robot_level),
+                static_cast<unsigned>(r.current_hp),
+                static_cast<unsigned>(r.maximum_hp),
+                static_cast<unsigned>(r.chassis_power_limit_w),
+                static_cast<unsigned>(r.chassis_output_on));
+        log_inf("  chassis: %.2f V  %.2f A  %.2f W   buffer_energy=%u J",
+                static_cast<double>(r.chassis_voltage_v),
+                static_cast<double>(r.chassis_current_a),
+                static_cast<double>(r.chassis_power_w),
+                static_cast<unsigned>(r.buffer_energy_j));
     }
 
     void cmd_can_diag()

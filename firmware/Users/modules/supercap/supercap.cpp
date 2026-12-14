@@ -16,7 +16,9 @@ namespace supercap
         constexpr std::uint32_t kCtrlId = 0x001; // 控制帧
         constexpr std::uint32_t kFbId   = 0x100; // 反馈帧
         constexpr std::uint32_t kTxDiv  = 5;     // 500 Hz / 5 = 100 Hz
-        constexpr std::uint8_t  kDefaultLimitW = 60;
+        // 本队真实底盘功率上限：50 W。裁判系统在测试模式下可能下发更高的值
+        // （实测下发过 80 W），这里**不采纳**，默认就按 50 W 走。
+        constexpr std::uint8_t  kDefaultLimitW = 50;
 
 
         struct Feedback
@@ -38,12 +40,15 @@ namespace supercap
         std::atomic<std::uint8_t>   g_limit_w{kDefaultLimitW};
         std::atomic<bool>           g_alarm{true};
         // SC4：MCU 侧功率限制器目标（W）。与 DATA[2] 分离，不能混用。
-        // 默认 60 W（保守台架值），chassis_task 每周期写入。
-        std::atomic<float>          g_p_target_w{60.0f};
+        // 默认 50 W（= 本队裁判上限），chassis_task 每周期写入。
+        std::atomic<float>          g_p_target_w{50.0f};
     // SC4 自动模式：P_target = DATA[2] + 有效加速量
     std::atomic<bool>           g_auto{true};
     std::atomic<bool>           g_boost_on{false};
     std::atomic<float>          g_boost_w{30.0f};
+    std::atomic<float>          g_referee_limit_w{50.0f};
+    std::atomic<bool>           g_referee_online{true};
+    std::atomic<float>          g_buffer_energy_j{0.0f};
         // 通信质量诊断：帧间隔的最大值、以及"间隔超过 200 ms"的次数（掉线事件计数）
         std::atomic<std::uint32_t>  g_max_gap_ms{0};
         std::atomic<std::uint32_t>  g_loss_count{0};
@@ -162,6 +167,8 @@ namespace supercap
     {
         g_enable.store(enable, std::memory_order_relaxed);
         g_limit_w.store(power_limit_w, std::memory_order_relaxed);
+        g_referee_limit_w.store(static_cast<float>(power_limit_w),
+                                std::memory_order_relaxed);
     }
 
     void setEnable(bool enable)
@@ -172,6 +179,8 @@ namespace supercap
     void setPowerLimit(std::uint8_t power_limit_w)
     {
         g_limit_w.store(power_limit_w, std::memory_order_relaxed);
+        g_referee_limit_w.store(static_cast<float>(power_limit_w),
+                                std::memory_order_relaxed);
     }
 
     bool enabled()
@@ -257,10 +266,9 @@ namespace supercap
         const float boost = g_boost_w.load(std::memory_order_relaxed);
         const float energy = static_cast<float>(fb.energy_pct);
 
-        // 能量门限（规格要求 energy > 10% 才允许加速档）：
-        //   >30% 全额；10~30% 线性收回；<=10% 归零
-        constexpr float kFullPct  = 30.0f;
-        constexpr float kEmptyPct = 10.0f;
+        // 能量门限：>15% 全额；5~15% 线性收回；<=5% 归零。
+        constexpr float kFullPct  = 15.0f;
+        constexpr float kEmptyPct = 5.0f;
         if (energy >= kFullPct)
             return boost;
         if (energy <= kEmptyPct)
@@ -270,10 +278,44 @@ namespace supercap
 
     float effectivePTarget()
     {
-        if (!g_auto.load(std::memory_order_relaxed))
-            return g_p_target_w.load(std::memory_order_relaxed);
+        const auto fb = g_fb.read();
+        safety::Input input{};
+        input.referee_limit_w = g_auto.load(std::memory_order_relaxed)
+                                    ? g_referee_limit_w.load(std::memory_order_relaxed)
+                                    : g_p_target_w.load(std::memory_order_relaxed);
+        input.referee_online = g_referee_online.load(std::memory_order_relaxed);
+        input.cap_online = isOnline();
+        input.cap_available = input.cap_online && fb.available != 0U;
+        input.energy_pct = fb.energy_pct;
+        input.buffer_energy_j = g_buffer_energy_j.load(std::memory_order_relaxed);
+        const float requested_boost = g_auto.load(std::memory_order_relaxed)
+                                          ? effectiveBoostW() : 0.0f;
+        return safety::evaluate(input, requested_boost).target_w;
+    }
 
-        const float ref = static_cast<float>(g_limit_w.load(std::memory_order_relaxed));
-        return ref + effectiveBoostW();
+    void setRefereeLimit(const float watts)
+    {
+        if (std::isfinite(watts))
+        {
+            const auto limit = static_cast<std::uint8_t>(
+                std::clamp(watts, 30.0f, 255.0f));
+            g_referee_limit_w.store(static_cast<float>(limit),
+                                    std::memory_order_relaxed);
+            // DATA[2] is the referee limit and is deliberately kept separate
+            // from the local P_target boost/derating calculation.
+            g_limit_w.store(limit, std::memory_order_relaxed);
+        }
+    }
+
+    void setRefereeOnline(const bool online)
+    {
+        g_referee_online.store(online, std::memory_order_relaxed);
+    }
+
+    void setBufferEnergy(const float joules)
+    {
+        if (std::isfinite(joules))
+            g_buffer_energy_j.store(std::max(0.0f, joules),
+                                    std::memory_order_relaxed);
     }
 }

@@ -69,6 +69,11 @@ namespace chassis_def
     // 两者都必须让底盘卸力，否则操作机械臂时推摇杆车会乱动。
     constexpr std::uint8_t kChassisSwitch = 2;
 
+// 本队底盘功率硬上限（W）：重装底盘按规则就是 50 W。
+// 裁判系统在测试模式下会下发更高的值（实测 80 W），一律压到这个上限；
+// 只有裁判下发**更低**的值时才真正收紧（只降不升）。见 chassis_cmd::refLimitEnabled()。
+constexpr std::uint8_t kTeamChassisLimitW = 50;
+
     // 键鼠模式的转向角速度：鼠标只有 ±1 两档，用摇杆的 2.5 rad/s 会觉得太慢，
     // 这里给更高的上限让转向跟手感更好。
     constexpr float kKeyboardMaxYawRadS = 5.0f;

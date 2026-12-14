@@ -82,6 +82,17 @@ namespace chassis_cmd
     void clearEmergencyStop();
     [[nodiscard]] bool isEmergencyStopped();
 
+    // 台架模式：打开后 chassis_remote::step() 直接让路，让 bench 命令
+    // （motor / motor_vel / motor_stop）在遥控在线时也能生效。
+    // 用于 SC5 堵转/空转电流扫描等台架实验。默认关闭。
+    void setBenchOverride(bool on);
+    [[nodiscard]] bool benchOverride();
+
+    // SC6：DATA[2] 跟随裁判上限（只降不升，min(裁判, 本队硬上限)）。
+    // 默认打开。关闭后 DATA[2] 完全由 cap_set 手动控制。
+    void setRefLimitEnabled(bool on);
+    [[nodiscard]] bool refLimitEnabled();
+
     // Runtime velocity-PID gains, applied by the chassis task to the driver.
     // wheel: 0..3 selects one ESC, kAllWheels applies to the whole group.
     constexpr std::uint8_t kAllWheels = 0xFF;

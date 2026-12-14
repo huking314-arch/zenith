@@ -14,6 +14,12 @@ void cmd_imu();
 void cmd_imu_cal();
 // VOFA+ JustFloat 数据流（只有 SC5 功率 16 通道）：vofa on | off
 void cmd_vofa(std::string_view mode);
+// 裁判系统状态（PM02 User 口 → USART1）
+void cmd_referee();
+// 自定义 UI 仪表盘：ui on | off | test
+void cmd_ui(std::string_view arg);
+// UI 发送链路诊断（HAL 返回值、gState、DMA 是否挂上）
+void cmd_ui_stat();
 
 // VOFA 数据流控制（weak 兜底在 tasks/stubs/stubs.cpp）。
 // VOFA 与 Shell 共用 USB CDC，必须二选一。

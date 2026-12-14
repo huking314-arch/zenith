@@ -19,6 +19,10 @@ namespace chassis_cmd
         std::atomic<std::uint32_t> g_expire_ms{0};
         std::atomic<bool> g_continuous{false};
         std::atomic<bool> g_estop{false};
+        // 台架模式：为真时 chassis_remote::step() 让路，bench 命令直接生效
+        std::atomic<bool> g_bench_override{false};
+        // SC6：DATA[2] 跟随裁判上限（只降不升），默认打开
+        std::atomic<bool> g_ref_limit_enabled{true};
         std::atomic<bool> g_gain_pending{false};
 
 
@@ -236,6 +240,34 @@ namespace chassis_cmd
     bool isEmergencyStopped()
     {
         return g_estop.load(std::memory_order_acquire);
+    }
+
+    // ---- 台架模式 ----------------------------------------------------------
+    // 遥控在线时 chassis_remote::step() 会接管整个控制周期（bench 命令永远
+    // 轮不到执行）。台架实验（堵转/空转电流扫描）需要绕过它，所以给一个显式
+    // 开关：打开后 step() 直接返回 false，让 chassis_task 走 bench 分支。
+    // 默认关闭；忘记关掉时也只是回到正常遥控控制。
+    void setBenchOverride(const bool on)
+    {
+        g_bench_override.store(on, std::memory_order_release);
+    }
+
+    bool benchOverride()
+    {
+        return g_bench_override.load(std::memory_order_acquire);
+    }
+
+    // ---- 裁判功率上限同步守卫（SC6）----------------------------------------
+    // 打开后 DATA[2] 跟随 min(裁判下发值, 本队硬上限)，只降不升。默认打开：
+    // 裁判下发 80 W 时行为与手动 50 W 完全一致，规则下调时才自动收紧。
+    void setRefLimitEnabled(const bool on)
+    {
+        g_ref_limit_enabled.store(on, std::memory_order_release);
+    }
+
+    bool refLimitEnabled()
+    {
+        return g_ref_limit_enabled.load(std::memory_order_acquire);
     }
 
     void setLoopMode(const std::uint8_t mode)

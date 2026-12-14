@@ -8,14 +8,18 @@
 #include "chassis_fault.hpp"
 #include "chassis_helpers.hpp"
 #include "chassis_remote.hpp"
+#include "tactical_state.hpp"
 #include "cmd_queue.hpp"
 #include "cmsis_os2.h"
 #include "dji_m3508.hpp"
 #include "fdcan.h"
 #include "island.hpp"
 #include "logging.h"
+#include "power_outer.hpp"
+#include "referee.hpp"
 #include "state.hpp"
 #include "supercap.hpp"
+#include "ui_dashboard.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -74,6 +78,14 @@ extern "C" void StartChassisTask(void*)
         osThreadExit();
     }
 
+    // 裁判系统走 USART1（PM02 的 User 口），与 CAN 无关，单独初始化
+    if (!referee::init())
+        log_err("[chassis] referee init failed (USART1)");
+
+    // 自定义 UI：清掉上一局的残留图层，然后起独立任务刷新
+    ui_dashboard::init();
+    (void)ui_dashboard::startTask();
+
     log_inf("[chassis] idle: waiting for commands "
             "(motor / motor_vel / bmotor / bmotor_vel)");
 
@@ -105,6 +117,50 @@ extern "C" void StartChassisTask(void*)
         // 超电：放在最前面，保证任何 early-return（FAULT_SAFE 等）都不会漏发 0x001
         // ——超电超过 1 s 收不到控制帧会进 CAN 离线保护。
         supercap::poll(now_ms);
+
+        // 裁判系统：每 5 帧（100 Hz）收一次就够，0x0201/0x0202 本身是 10 Hz
+        static std::uint8_t s_referee_div = 0;
+        if (++s_referee_div >= 5)
+        {
+            s_referee_div = 0;
+            referee::poll();
+
+            // SC6：「只降不升」的功率上限守卫。
+            //   DATA[2] = min(clamp(裁判下发值, 30, 255), 本队硬上限)
+            // 裁判下发 80 W（测试模式）时仍是 50 W；只有规则下调到 45 W 这类
+            // 情况才会真正收紧。裁判离线 / 上报 0 时保持当前值，绝不发 0。
+            if (chassis_cmd::refLimitEnabled())
+            {
+                const auto ref = state::get<RefereeState>();
+                static std::uint8_t s_applied = 0;
+                if (ref.online && ref.chassis_power_limit_w != 0U)
+                {
+                    const auto clamped = static_cast<std::uint8_t>(
+                        std::min<std::uint16_t>(ref.chassis_power_limit_w,
+                                                chassis_def::kTeamChassisLimitW));
+                    // 300 W/s 斜坡：10 Hz 更新一次 → 每拍最多 30 W
+                    constexpr std::uint8_t kSlewW = 30;
+                    std::uint8_t target = clamped;
+                    if (s_applied == 0U)
+                        s_applied = target;
+                    else if (static_cast<int>(target) - static_cast<int>(s_applied) > kSlewW)
+                        target = static_cast<std::uint8_t>(s_applied + kSlewW);
+                    else if (static_cast<int>(s_applied) - static_cast<int>(target) > kSlewW)
+                        target = static_cast<std::uint8_t>(s_applied - kSlewW);
+                    if (target != s_applied)
+                    {
+                        s_applied = target;
+                        supercap::setPowerLimit(target);
+                        log_inf("[cap_ref] DATA[2] -> %u W (referee %u W, team cap %u W)",
+                                static_cast<unsigned>(target),
+                                static_cast<unsigned>(ref.chassis_power_limit_w),
+                                static_cast<unsigned>(chassis_def::kTeamChassisLimitW));
+                    }
+                }
+            }
+        }
+
+        // UI 仪表盘由独立任务刷新，不在这里占用控制周期
 
         // 超电失联报警：**曾经连上过**、且连续 800 ms 收不到 0x100 才报警。
         // 两个防抖都很关键（之前都会导致"一直响"）：
@@ -260,6 +316,37 @@ extern "C" void StartChassisTask(void*)
             continue;
         }
 
+        // ---- 战术状态机（SC6）------------------------------------------------
+        // 优先级 + 滞回封装在 tactical::evaluate 里；这里只负责收集输入、
+        // 记录跳变日志，并把结果放进 snapshot 供上层（遥控/UI/shell）读取。
+        {
+            static zenith::tactical::State s_prev = zenith::tactical::State::Normal;
+            const auto cap_st = state::get<SuperCapState>();
+            const auto ref_st = state::get<RefereeState>();
+            zenith::tactical::Input tin{};
+            tin.fault_safe = snapshot.fault_active;
+            tin.cap_online = cap_st.online;
+            tin.cap_available = cap_st.available;
+            tin.referee_online = ref_st.online;
+            tin.boost_gear = supercap::boostEnabled();
+            tin.climb = island::onlineMask() != 0U;
+            tin.energy_pct = cap_st.energy_pct;
+            tin.buffer_energy_j = ref_st.buffer_energy_j;
+            tin.referee_age_ms = ref_st.online ? ref_st.robot_status_age_ms : 0xFFFFFFFFU;
+            const auto now_state = zenith::tactical::evaluate(tin);
+            if (now_state != s_prev)
+            {
+                log_inf("[tactical] %s -> %s (energy=%u%% buf=%uJ cap=%u ref=%u)",
+                        zenith::tactical::name(s_prev),
+                        zenith::tactical::name(now_state),
+                        static_cast<unsigned>(tin.energy_pct),
+                        static_cast<unsigned>(tin.buffer_energy_j),
+                        tin.cap_online ? 1U : 0U, tin.referee_online ? 1U : 0U);
+                s_prev = now_state;
+            }
+            snapshot.tactical_state = static_cast<std::uint8_t>(now_state);
+        }
+
         // ---- 遥控/键鼠输入、位置保持、单轮保持 ----------------------------
         WheelSpeeds wheel_targets{};
         bool drive_all = false;
@@ -272,6 +359,18 @@ extern "C" void StartChassisTask(void*)
             // 进入锁定/保护态时登岛机构也必须立刻卸力（否则 ESC5..8 保持上次电流）
             island::stopAll();
             island::poll(dt_s);
+            // 这条路径不走功率限制器，但**仍要发布功率状态**，否则
+            // cap_pwr_stat / VOFA 的功率通道会一直停在旧值（实测 age 到 4.6 s）。
+            {
+                PowerLimitState pls{};
+                pls.p_target_w = std::max(0.0f, supercap::effectivePTarget());
+                pls.p_ref_w = static_cast<float>(supercap::powerLimit());
+                pls.boost_eff_w = supercap::effectiveBoostW();
+                pls.energy_pct = static_cast<float>(state::get<SuperCapState>().energy_pct);
+                pls.scale_factor = 1.0f;
+                pls.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
+                state::write(pls);
+            }
             frame_sync();
             continue;
         }
@@ -298,10 +397,20 @@ extern "C" void StartChassisTask(void*)
         static float p_target_slew_w = 60.0f;
         const float requested_p_target = supercap::effectivePTarget();
         constexpr float kTargetSlewWPerS = 300.0f;
-        const float max_step = kTargetSlewWPerS * std::max(dt_s, 0.0f);
+        const float slew_dt = (std::isfinite(dt_s) && dt_s > 0.0f) ? dt_s : 0.0f;
+        const float max_step = kTargetSlewWPerS * slew_dt;
         p_target_slew_w += std::clamp(requested_p_target - p_target_slew_w,
                                      -max_step, max_step);
-        const float p_target_now = std::max(0.0f, p_target_slew_w);
+
+        // SC5 慢速外环：用超电实测功率校正模型稳态漂移（默认 OFF）。
+        // motor_power_w 只有在超电在线且上报有效时才可信。
+        const auto sc_now = state::get<SuperCapState>();
+        const bool measured_ok = sc_now.online && (sc_now.motor_power_w > 0U);
+        power_outer::update(static_cast<float>(sc_now.motor_power_w),
+                            p_target_slew_w, measured_ok,
+                            state::get<ChassisState>().fault_active, slew_dt);
+        const float p_target_now =
+            std::max(0.0f, power_outer::applyW(std::max(0.0f, p_target_slew_w)));
         pls.p_target_w   = p_target_now;
         pls.p_ref_w      = static_cast<float>(supercap::powerLimit());
         pls.boost_eff_w  = supercap::effectiveBoostW();
