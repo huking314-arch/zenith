@@ -1,4 +1,5 @@
 #include "vofa_task.hpp"
+#include "logging.h"
 #include "cmsis_os2.h"
 
 #include "usart.h"
@@ -86,17 +87,16 @@ namespace
         writeChannel(18, pl.boost_eff_w);
         writeChannel(19, static_cast<float>(HAL_GetTick()));   // t_ms
         writeChannel(20, pl.p_meas_lpf_w);                     // LPF 实测功率
-        // 临时诊断（小陀螺走直线排查）：I21 = IMU yaw(rad)，I22 = gyro z(rad/s)
-        // 覆盖原来的外环通道（外环默认关闭，I21/I22 恒为 0）。
-        const auto imu = state::get<ImuState>();
-        writeChannel(21, imu.euler_angle.yaw);                  // 临时：yaw
-        writeChannel(22, imu.gyro.z);                           // 临时：gyro_z
+        writeChannel(21, pl.outer_correction_w);               // 外环修正量
+        writeChannel(22, pl.p_eff_w);                          // 外环输出目标
     }
 } // namespace
 
 extern "C" void VofaSetMode(const int mode)
 {
-    g_mode.store(mode == VOFA_MODE_ON ? VOFA_MODE_ON : VOFA_MODE_OFF, std::memory_order_relaxed);
+    if (mode == VOFA_MODE_ON) log_stream_mode(1);
+    g_mode.store(mode == VOFA_MODE_ON ? VOFA_MODE_ON : VOFA_MODE_OFF);
+    if (mode != VOFA_MODE_ON) log_stream_mode(0);
 }
 
 extern "C" int VofaGetMode()
@@ -132,10 +132,14 @@ extern "C" void StartVofaTask(void* argument)
             continue;
         }
 
+        // Let any text DMA already in flight complete before streaming.
+        if (huart10.gState != HAL_UART_STATE_READY) { osDelay(1); continue; }
         buildFrame();
+        if (!log_stream_acquire()) { osDelay(1); continue; }
         std::memcpy(g_frame + CHANNELS * sizeof(float), &FRAME_TAIL_WORD, TAIL_SIZE);
         const HAL_StatusTypeDef rc =
             HAL_UART_Transmit(&huart10, g_frame, FRAME_SIZE, kTxTimeoutMs);
+        log_stream_release();
         if (rc == HAL_OK)
             g_ok.store(g_ok.load(std::memory_order_relaxed) + 1U, std::memory_order_relaxed);
         else

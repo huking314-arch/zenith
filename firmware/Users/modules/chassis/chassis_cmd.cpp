@@ -250,6 +250,7 @@ namespace chassis_cmd
     // 默认关闭；忘记关掉时也只是回到正常遥控控制。
     void setBenchOverride(const bool on)
     {
+        release();
         g_bench_override.store(on, std::memory_order_release);
     }
 
@@ -445,18 +446,26 @@ namespace chassis_cmd
 
     namespace
     {
+        // Single-core MCU: keep the snapshot and pending bit indivisible.
+        struct SpinGuard {
+            const std::uint32_t primask = __get_PRIMASK();
+            SpinGuard() { __disable_irq(); }
+            ~SpinGuard() { __set_PRIMASK(primask); }
+        };
         SpinTuning        g_spin{};
         std::atomic<bool> g_spin_pending{false};
     }
 
     void setSpin(const SpinTuning& tuning)
     {
+        SpinGuard guard;
         g_spin = tuning;
         g_spin_pending.store(true, std::memory_order_release);
     }
 
     bool takeSpin(SpinTuning& tuning)
     {
+        SpinGuard guard;
         if (!g_spin_pending.exchange(false, std::memory_order_acquire))
             return false;
         tuning = g_spin;
@@ -465,6 +474,7 @@ namespace chassis_cmd
 
     SpinTuning spin()
     {
+        SpinGuard guard;
         return g_spin;
     }
 }

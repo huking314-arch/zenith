@@ -119,3 +119,36 @@ git switch -c firmware/chassis firmware/main
 ```
 
 机械臂组对应执行 `git switch -c firmware/arm firmware/main`；分支已存在时用 `git switch <分支名>`。底盘组负责 `Users/tasks/chassis/`，机械臂组负责 `Users/tasks/arm/`。新增共享状态字段、修改电机接口或调整 `.ioc` 前，先约定字段单位、ID 和外设归属，把公共改动单独合回基线，再由两组同步。提交前构建两种配置；板测记录注明所用总线、ESC / 关节 ID 和观察到的反馈。
+
+## 默认开关状态与待调整项
+
+上电默认值如下（除非另有说明，均在代码里硬编码）：
+
+| 开关 | 默认 | 打开方式 | 说明 |
+|---|---|---|---|
+| 实测功率慢速外环 `outer` | **ON** | `outer on` / `outer off` | 单向修正，只往下压 0~+15 W |
+| SC5 分段模型 | ON | — | 低段 <80 W、混合 80~100 W、高段 >100 W（按四轮总功率） |
+| 超电自动模式 `cap_auto` | ON | `cap_auto on|off` | `P_target = DATA[2] + boost` |
+| 裁判上限跟随 `cap_ref` | ON | `cap_ref on|off` | 只降不升，`DATA[2] = min(裁判, 50 W)` |
+| 超电失联报警 `cap_alarm` | ON | `cap_alarm on|off` | |
+| 提示音 `sound` | ON | `sound on|off` | |
+| 位置保持 `poshold` | **ON** | `poshold on|off` | 松杆 + S 档时保持位置 |
+| 航向保持跟随 S 档 `yaw_follow` | ON | `yaw_follow on|off` | |
+| 航向补偿 `yaw` 本身 | OFF | `yaw_switch on` 或 S 档 | 默认 `yawFollow=true` 跟 S 档走 |
+| **超电使能 `cap_enable`** | **OFF** | **遥控左键（S 档）** 或 `cap_set 1 50` | 上电不会自动发 enable 帧，见下 |
+| 加速档 `boost` | OFF | 暂停键 或 `cap_gear on` | S 档下生效 |
+| 台架模式 `bench` | OFF | `bench on` | 台架命令旁路遥控 |
+| VOFA 输出 | OFF | `vofa on` | UART10，注意与日志共用 |
+| 小陀螺 SPIN 子模式 | 关闭（CHASSIS） | 拨盘 zone 1 + 扳机 | 退出按右键（rbtn） |
+| `kFaultOnRemoteLoss` | **false** | 改代码 | 遥控失联目前只停控，不进 FAULT_SAFE |
+
+### 待以后调整
+
+1. **超电使能**：`supercap` 的 `g_enable` 默认 false，上电后不会自动发 enable 命令。
+   目前靠遥控**左键（S 档）**在 `[cap] supercap ON/OFF` 之间切换，或用 shell `cap_set 1 50`。
+   以后可考虑改为上电自动使能（`g_enable{true}` 或在 init 里发一帧）。
+2. **遥控失联故障**：`chassis_def::kFaultOnRemoteLoss = false`。当前遥控失联只在
+   `chassis_remote` 层按 100 ms 数据时效判定 `remote.online=false`（停控 + 需重新解锁），
+   不会进入 FAULT_SAFE。是否改为进故障保护以后再定。
+3. **摇杆失联/急停/故障后解锁**：必须摇杆回中、松开按键、切到 C/N 档再回 S 档，不会继承此前的
+   SPIN 小陀螺状态；台架模式需显式 `bench on`。

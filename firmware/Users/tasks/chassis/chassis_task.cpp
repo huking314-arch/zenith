@@ -25,6 +25,15 @@
 #include <cmath>
 #include <cstdio>
 
+namespace {
+constexpr std::uint8_t boundedRefLimit(std::uint16_t limit)
+{
+    return static_cast<std::uint8_t>(std::clamp<std::uint16_t>(
+        limit, 30U, chassis_def::kTeamChassisLimitW));
+}
+static_assert(boundedRefLimit(45) == 45 && boundedRefLimit(80) == chassis_def::kTeamChassisLimitW);
+}
+
 extern "C" void StartChassisTask(void*)
 {
     using motor::DjiM3508Motor;
@@ -114,9 +123,16 @@ extern "C" void StartChassisTask(void*)
         const float         dt_s   = measureDt();
         const std::uint32_t now_ms = osKernelGetTickCount();
 
-        // 超电：放在最前面，保证任何 early-return（FAULT_SAFE 等）都不会漏发 0x001
-        // ——超电超过 1 s 收不到控制帧会进 CAN 离线保护。
-        supercap::poll(now_ms);
+        // Put zero commands on the bus before polling or formatting any logs.
+        const bool stopped = chassis_cmd::isEmergencyStopped();
+        if (stopped)
+        {
+            for (auto& wheel : wheels) wheel.disable();
+            DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
+            chassis_remote::disarm(remote_state, yaw_comp);
+            island::stopAll();
+            island::poll(dt_s);
+        }
 
         // 裁判系统：每 5 帧（100 Hz）收一次就够，0x0201/0x0202 本身是 10 Hz
         static std::uint8_t s_referee_div = 0;
@@ -132,7 +148,7 @@ extern "C" void StartChassisTask(void*)
             if (chassis_cmd::refLimitEnabled())
             {
                 const auto ref = state::get<RefereeState>();
-                static std::uint8_t s_applied = 0;
+                const auto applied = supercap::powerLimit();
                 // ref_sim：台架模拟裁判上限（0 = 关闭）。用于 SC6 压测 (e) 验证切换。
                 const std::uint16_t sim_w = chassis_cmd::refSimW();
                 const bool sim_active = sim_w != 0U;
@@ -140,21 +156,9 @@ extern "C" void StartChassisTask(void*)
                 {
                     const std::uint16_t source_w =
                         sim_active ? sim_w : ref.chassis_power_limit_w;
-                    const auto clamped = static_cast<std::uint8_t>(
-                        std::min<std::uint16_t>(source_w,
-                                                chassis_def::kTeamChassisLimitW));
-                    // 300 W/s 斜坡：10 Hz 更新一次 → 每拍最多 30 W
-                    constexpr std::uint8_t kSlewW = 30;
-                    std::uint8_t target = clamped;
-                    if (s_applied == 0U)
-                        s_applied = target;
-                    else if (static_cast<int>(target) - static_cast<int>(s_applied) > kSlewW)
-                        target = static_cast<std::uint8_t>(s_applied + kSlewW);
-                    else if (static_cast<int>(s_applied) - static_cast<int>(target) > kSlewW)
-                        target = static_cast<std::uint8_t>(s_applied - kSlewW);
-                    if (target != s_applied)
+                    const auto target = boundedRefLimit(source_w);
+                    if (target != applied)
                     {
-                        s_applied = target;
                         supercap::setPowerLimit(target);
                         log_inf("[cap_ref] DATA[2] -> %u W (%s %u W, team cap %u W)",
                                 static_cast<unsigned>(target),
@@ -171,11 +175,13 @@ extern "C" void StartChassisTask(void*)
             {
                 const auto ref = state::get<RefereeState>();
                 supercap::setRefereeOnline(ref.online);
-                supercap::setBufferEnergy(static_cast<float>(ref.buffer_energy_j));
+                supercap::setBufferEnergy(static_cast<float>(ref.buffer_energy_j),
+                                          ref.power_heat_frames != 0U && ref.power_heat_age_ms < 1000U);
             }
         }
 
-        // UI 仪表盘由独立任务刷新，不在这里占用控制周期
+        // Apply a newly received referee limit before queuing the next 0x001.
+        supercap::poll(now_ms);
 
         // 超电失联报警：**曾经连上过**、且连续 800 ms 收不到 0x100 才报警。
         // 两个防抖都很关键（之前都会导致"一直响"）：
@@ -298,10 +304,9 @@ extern "C" void StartChassisTask(void*)
         }
 
         // ---- 急停 -----------------------------------------------------------
-        if (chassis_cmd::isEmergencyStopped())
+        if (stopped)
         {
-            for (auto& wheel : wheels)
-                wheel.disable();
+            snapshot.target_speed_rad_s.fill(0.0f);
             if (!estop_logged)
             {
                 estop_logged = true;
@@ -310,9 +315,6 @@ extern "C" void StartChassisTask(void*)
             }
             snapshot.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
             state::write(snapshot);
-            island::stopAll();
-            island::poll(dt_s);   // must run so the 0x1FF group sends a zero-current frame
-            DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
             frame_sync();
             continue;
         }
@@ -321,9 +323,7 @@ extern "C" void StartChassisTask(void*)
         // ---- 故障监控 -------------------------------------------------------
         if (chassis_fault::step(fault_monitor, wheels, snapshot, now_ms))
         {
-            // 故障激活期间持续复位航向补偿，防止故障恢复后回放旧目标角
-            if (fault_monitor.flags != 0)
-                yaw_comp.reset();
+            chassis_remote::disarm(remote_state, yaw_comp);
             island::stopAll();
             island::poll(dt_s);   // must run so the 0x1FF group sends a zero-current frame
             DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);

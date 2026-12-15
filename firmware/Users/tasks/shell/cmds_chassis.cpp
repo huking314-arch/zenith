@@ -755,7 +755,7 @@ namespace shell_chassis
 
     void cmd_spin_rate(float rad_s)
     {
-        if (rad_s < 0.0f || rad_s > 7.0f)
+        if (!(rad_s >= 0.0f && rad_s <= 7.0f))
         {
             log_err("[spin_rate] rate must be within 0..7 rad/s");
             return;
@@ -788,12 +788,12 @@ namespace shell_chassis
 
     void cmd_spin_sine(float amp, float freq)
     {
-        if (amp < 0.0f || amp > 4.0f)
+        if (!(amp >= 0.0f && amp <= 4.0f))
         {
             log_err("[spin_sine] amp must be within 0..4 rad/s");
             return;
         }
-        if (freq < 0.05f || freq > 3.0f)
+        if (!(freq >= 0.05f && freq <= 3.0f))
         {
             log_err("[spin_sine] freq must be within 0.05..3 Hz");
             return;
@@ -834,7 +834,7 @@ namespace shell_chassis
         log_inf("  alarm: %s (beep every 2 s while offline)",
                 supercap::alarmEnabled() ? "ON" : "OFF");
         if (s.tx_enable == 0)
-            log_inf("  hint: disabled -> send \"cap_set 1 60\" to let it charge");
+            log_inf("  supercap disabled: boost inhibited");
     }
 
     void cmd_cap_set(int en, int limit_w)

@@ -13,17 +13,41 @@
 
 namespace chassis_remote {
 
+// C/N with no input must precede a neutral S frame after any interruption.
+struct DriveGate
+{
+    enum class Stage { wait_safe, wait_neutral, ready };
+    Stage stage = Stage::wait_neutral;
+
+    constexpr void lock() { stage = Stage::wait_safe; }
+    constexpr bool accept(bool fresh, bool drive, bool safe, bool neutral)
+    {
+        if (!fresh) { lock(); return false; }
+        if (!drive)
+        {
+            stage = safe && neutral ? Stage::wait_neutral : Stage::wait_safe;
+            return false;
+        }
+        if (stage == Stage::wait_safe) return false;
+        if (stage == Stage::wait_neutral && !neutral) return false;
+        stage = Stage::ready;
+        return true;
+    }
+};
+
 /// 跨循环持久状态（在 StartChassisTask 里声明为 static）
 struct State
 {
     // 子模式 + 拨轮分区
     int sub_mode  = 0;
+    DriveGate gate{};
+    bool was_bench = false;
+    std::uint32_t last_frame_ms = 0;
     int dial_zone = 1;
     // 键鼠
     int           kb_gear          = 0;
     bool          kb_prev_shift    = false;
     bool          kb_prev_ctrl     = false;
-    std::uint32_t kb_brake_until   = 0;
     // 按键上升沿
     bool prev_trigger = false;
     bool prev_rbtn    = false;
@@ -42,8 +66,6 @@ struct State
     float pos_hold_y      = 0.0f;
     float odo_x           = 0.0f;
     float odo_y           = 0.0f;
-    // 非S档锁底盘日志节流
-    bool safe_logged = false;
     // 遥控断线音效 / 灯效
     bool          remote_was_online    = false;
     std::uint32_t remote_lost_led_until = 0;
@@ -59,6 +81,8 @@ struct State
     float yaw_comp_dbg    = 0.0f;
     bool  yaw_holding_dbg = false;
 };
+
+void disarm(State& s, algo::YawCompensator& yaw);
 
 /// 执行一次遥控 / 键鼠输入处理。
 ///

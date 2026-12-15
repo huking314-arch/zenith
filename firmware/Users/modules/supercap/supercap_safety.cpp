@@ -39,7 +39,7 @@ static constexpr Decision decide(const Input& input, const float requested_boost
                      : std::max(kMinRefereeLimitW,
                                 out.referee_limit_w - kOfflineMarginW);
 
-    const bool low_buffer = input.buffer_energy_j > 0.0f &&
+    const bool low_buffer = input.buffer_valid &&
                             input.buffer_energy_j < kBufferReserveJ;
     // Keep driving on base power while recharge inhibits boost.
     if (input.cap_online && (input.energy_hold ||
@@ -49,7 +49,7 @@ static constexpr Decision decide(const Input& input, const float requested_boost
     }
 
     if (!input.cap_online || !input.cap_available) {
-        out.target_w = std::max(0.0f, base);
+        out.target_w = low_buffer ? base * kBufferScale : base;
         out.conservative = true;
         return out;
     }
@@ -93,12 +93,17 @@ static constexpr bool checkRecovery()
     if (decide(in, 30).target_w != 50) return false;
     in.referee_limit_w = 35;
     if (decide(in, 30).target_w != 35) return false;
+    in.buffer_valid = true;
     in.buffer_energy_j = 10;
     if (decide(in, 30).target_w != 28) return false;
     in.fault_safe = true;
     if (decide(in, 30).target_w != 0) return false;
     in.fault_safe = false;
     in.buffer_energy_j = 0;
+    if (decide(in, 30).target_w != 28) return false;
+    in.cap_online = false;
+    if (decide(in, 30).target_w != 28) return false;
+    in.buffer_valid = false;
     in.referee_limit_w = 50;
     in.referee_online = false;
     if (!nextHold(true, 99, false) || !nextHold(true, 255, true)) return false;
@@ -108,6 +113,9 @@ static constexpr bool checkRecovery()
     in.energy_pct = 10;
     in.energy_hold = nextHold(in.energy_hold, in.energy_pct, true);
     if (in.energy_hold || decide(in, 30).target_w != 55) return false;
+    in.buffer_valid = true;
+    if (decide(in, 30).target_w != 32 || decide(in, 30).boost_w != 0) return false;
+    in.buffer_valid = false;
     in.energy_pct = 15;
     if (decide(in, 30).target_w != 70) return false;
     in.referee_online = true;

@@ -69,6 +69,7 @@ namespace shell_system
         log_inf("Zenith Firmware on DM-MC02 (STM32H723VGT6)");
         // 排障用：vofa 任务句柄。为 0 说明 osThreadNew 失败（堆不够）。
         log_inf("vofa task=%p", (void*)vofaTaskHandle);
+        log_inf("log dropped=%u", log_dropped());
         log_inf("vofa mode=%d sent=%lu fail=%lu last_rc=%lu",
                 VofaGetMode(),
                 static_cast<unsigned long>(VofaSentFrames()),
@@ -115,9 +116,7 @@ namespace shell_system
         log_inf("[imu_cal] requested; ins task re-zeroes the gyro when still");
     }
 
-    // VOFA+ JustFloat 数据流开关（SC4/SC5 功率 23 通道）。
-    // 注意：VOFA 与 Shell 共用 USB CDC（COM21），打开后 shell 输出会变成乱码，
-    // 这是硬件层面的限制（同一个 CDC 端点），不是 bug。
+    // VOFA and the text console share UART10. Streaming mutes text TX only.
     void cmd_vofa(std::string_view mode)
     {
         if (mode == "off")
@@ -128,12 +127,6 @@ namespace shell_system
         else if (mode == "on" || mode == "power")
         {
             VofaSetMode(1);
-            log_inf("[vofa] ON: 23ch power stream @100 Hz on UART10, shell is garbled now");
-            log_inf("       ch0-3 cmd_raw, ch4-7 rotor_rpm, ch8 P_pred_init,");
-            log_inf("       ch9 P_pred_lim, ch10 P_target, ch11 chassis_power,");
-            log_inf("       ch12 motor_power, ch13 vbat, ch14 scale, ch15 was_limited,");
-            log_inf("       ch16 energy_pct, ch17 p_ref_w, ch18 boost_eff_w, ch19 t_ms,");
-            log_inf("       ch20 P_meas_lpf, ch21 outer_corr, ch22 P_eff");
         }
         else
         {

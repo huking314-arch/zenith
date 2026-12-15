@@ -7,11 +7,12 @@
 extern "C" {
 #endif
 
-/**
- * @brief 发送原始数据到串口（DMA 方式）。阻塞等待上一帧 DMA TX 完成。
- * @param str 数据指针
- * @param len 数据长度，传 -1 表示 str 是以 '\0' 结尾的字符串，自动计算长度
- */
+// Producers never wait for UART. Only the shell task drains the text FIFO.
+void log_service(void);
+void log_stream_mode(int enabled);
+int log_stream_acquire(void);
+void log_stream_release(void);
+unsigned log_dropped(void);
 void log_raw(const char* str, int len);
 
 void log_inf(const char* fmt, ...);

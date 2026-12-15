@@ -1,47 +1,38 @@
 #!/usr/bin/env python3
-"""SC5 离线回归验证：用固定的历史采集批次比较模型的误差分布。
-
-用法：
-    python sc5_regression.py
-    python sc5_regression.py --lag 1 --limit-w 50
-
-数据清单在 firmware/docs/sc5_regression.json（out/ 下的 .npy）。
-只统计"车在动且未限幅"的帧（限幅帧的 cmd 是限幅前电流，不能用于模型评估）。
-
-输出每个批次的 RMSE / MAE / Bias / P95 以及 chassis 超限统计，
-并检查 SC6 的两个验收项：最大连续超限时间、累计超限能量。
-"""
+"""Replay SC5 with firmware defaults. Use --plot to refresh the validation chart."""
 import json
 import sys
 from pathlib import Path
 
 import numpy as np
 
-# 当前固件的分段模型参数（与 ChassisPowerLimiter.hpp 保持一致）
-KT = 1.99688994e-6
-KI2 = 5.5169e-8
-KW2_LOW = 3.5757e-8
-KW2_HIGH = 6.421591e-7
-CIDLE = 0.05
-SEG_THRESHOLD = 80.0
-SEG_BLEND = 20.0
+import re
+
+HEADER = (Path(__file__).resolve().parents[1] / "Users/algo/ChassisPowerLimiter.hpp").read_text(encoding="utf8")
 
 
-def predict(d: np.ndarray, lag: int = 1) -> np.ndarray:
-    """用当前固件参数重算四轮功率预测（分段 + 连续混合）。"""
-    cmd = d[:, 0:4]
-    rpm = d[:, 4:8]
-    iw = (cmd * rpm).sum(axis=1)
-    ii = (cmd * cmd).sum(axis=1)
-    nn = (rpm * rpm).sum(axis=1)
-    base = KT * iw + KI2 * ii + 4.0 * CIDLE
-    p_low = base + KW2_LOW * nn
-    p_high = base + KW2_HIGH * nn
-    blend = np.clip((p_low - SEG_THRESHOLD) / SEG_BLEND, 0.0, 1.0)
-    p = (1.0 - blend) * p_low + blend * p_high
-    if lag > 0:
-        p = np.concatenate([p[:-lag], np.full(lag, p[-1])])
-    return p
+def param(name):
+    match = re.search(r"float\s+" + name + r"\{([0-9.eE+-]+)f?\}", HEADER)
+    if not match:
+        raise ValueError(name)
+    return float(match[1])
+
+
+def predict(d: np.ndarray, lag: int = 1, legacy=False) -> np.ndarray:
+    """Return predictions on the measurement timeline."""
+    if not 0 <= lag < len(d):
+        raise ValueError("invalid lag")
+    cap = param("maxrawcurrent")
+    i = np.clip(d[:, :4], -cap, cap)
+    r = d[:, 4:8]
+    mech = param("ktorquerpm") * i * r
+    low = mech + param("ki2") * i*i + param("kw2") * r*r + param("cidlew")
+    high = mech + param("highki2") * i*i + param("highkw2") * r*r + param("highcidlew")
+    x = (low if legacy else low.sum(axis=1, keepdims=True)) - param("segmentthresholdw")
+    width = param("segmentblendwidthw")
+    blend = np.clip(x / width, 0, 1) if width > 0 else (x >= 0)
+    p = np.maximum(low + blend * (high - low), 0).sum(axis=1)
+    return np.pad(p[:len(p)-lag], (lag, 0), constant_values=np.nan)
 
 
 def runs(mask: np.ndarray):
@@ -77,6 +68,7 @@ def main() -> int:
     print(f"{'批次':<8}{'n':>6}{'RMSE1':>7}{'RMSE100':>8}{'MAE100':>8}{'Bias':>8}"
           f"{'>50帧':>7}{'最长段':>7}{'超限能量J':>10}")
     failures = []
+    rows = []
     for s in manifest["sets"]:
         path = out_dir / s["file"]
         if not path.exists():
@@ -92,23 +84,27 @@ def main() -> int:
         lim = d[:, 15]
         aI = np.abs(cmd).max(axis=1)
         aW = np.abs(rpm).max(axis=1)
-        moving = (aI > 200) & (aW > 100) & (lim < 0.5) & (motor > 2)
-        if moving.sum() < 100:
-            print(f"{s['name']:<8}  跳过（运动帧 {int(moving.sum())}）")
-            continue
+        active = (aI > 200) & (aW > 100)
+        over = (chassis > limit_w) & active
         p = predict(d, lag)
+        old = predict(d, lag, legacy=True)
+        moving = np.roll(active & (lim < 0.5), lag) & (motor > 2) & np.isfinite(p)
         e = p[moving] - motor[moving]
-        rmse1 = float(np.sqrt((e ** 2).mean()))
-        # 验收口径：100 帧（约 1 s）滑动平均后再比较（SC5 文档定义）
-        k = np.ones(100) / 100.0
-        if len(e) > 100:
-            pe = np.convolve(p[moving], k, "valid") - np.convolve(motor[moving], k, "valid")
+        rmse1 = np.sqrt(np.mean(e**2)) if e.size else np.nan
+        # Do not splice disconnected stretches into one 100-frame window.
+        k = np.ones(100) / 100
+        valid = np.convolve(moving.astype(int), np.ones(100), "valid") == 100
+        def smooth(v):
+            return np.convolve(v, k, "valid")[valid]
+        pe = smooth(p - motor)
+        rmse = np.sqrt(np.mean(pe**2)) if pe.size else np.nan
+        mae = np.mean(abs(pe)) if pe.size else np.nan
+        bias = pe.mean() if pe.size else np.nan
+        if not pe.size:
+            failures.append(f"{s['name']}: no complete window")
         else:
-            pe = e
-        rmse = float(np.sqrt((pe ** 2).mean()))
-        mae = float(np.abs(pe).mean())
-        bias = float(pe.mean())
-        over = (chassis > limit_w) & moving
+            rows.append((s["name"], np.sqrt(np.mean(smooth(old-motor)**2)), rmse, len(pe)))
+        print(f"  {s['name']} changed={np.sum(moving & (abs(p-old)>0.001))} windows={len(pe)}")
         n_over = int(over.sum())
         segs, longest = runs(over)
         energy = float(np.clip(chassis[over] - limit_w, 0, None).sum() * 0.01)  # ~10 ms/帧
@@ -119,6 +115,23 @@ def main() -> int:
         if longest > 100:  # > 1 s 持续超限算失败（SC6 判据）
             failures.append(f"{s['name']}: 持续超限 {longest} 帧")
     print()
+    if "--plot" in args and rows:
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(figsize=(9, 4.8), layout="constrained")
+        labels, before, after, counts = zip(*rows)
+        x = np.arange(len(rows))
+        for offset, values, color, label in [(-.2, before, "#8096ad", "Per wheel"),
+                                              (.2, after, "#00796b", "Shared total")]:
+            bars = ax.bar(x + offset, values, .38, color=color, label=label)
+            ax.bar_label(bars, fmt="%.2f", fontsize=8)
+        ax.axhline(5, color="#bc503d", linestyle="--", label="5 W criterion")
+        ax.set_xticks(x, [f"{n}\n({c})" for n,c in zip(labels, counts)])
+        ax.set_ylabel("RMSE (W)")
+        ax.set_xlabel("Dataset (complete 100-frame windows)")
+        ax.set_title(f"SC5   |   Unrestricted commands vs I12   |   lag {lag} frame(s)")
+        ax.set_ylim(0, max(5, max(before), max(after))*1.35)
+        ax.legend(ncol=3, frameon=False)
+        fig.savefig(manifest_path.parent / "figures/sc5_p2_replay.png", dpi=160)
     if failures:
         for f in failures:
             print(f"[FAIL] {f}")

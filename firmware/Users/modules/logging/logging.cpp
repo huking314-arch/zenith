@@ -4,6 +4,8 @@
 #include "usart.h"
 #include "cmsis_os2.h"
 
+#include <atomic>
+#include <algorithm>
 #include <cstdarg>
 #include <cstring>
 #include <cstdio>
@@ -19,138 +21,95 @@ namespace
     constexpr size_t LOG_BUF_SIZE = 256;
     char g_log_buf[LOG_BUF_SIZE];
     __attribute__((section(".RAM_D2"), aligned(32))) uint8_t g_dma_tx_buf[LOG_BUF_SIZE];
-    osMutexId_t g_log_mutex = nullptr;
-
+    // All text producers use a try-lock, including formatting. Never spin if
+    // a higher-priority control task interrupts the current writer.
+    std::atomic_flag busy = ATOMIC_FLAG_INIT;
+    std::atomic<unsigned> dropped{0};
+    std::atomic<bool> streaming{false};
+    std::atomic_flag uart_busy = ATOMIC_FLAG_INIT;
+    struct Guard {
+        bool owns = !busy.test_and_set(std::memory_order_acquire);
+        ~Guard() { if (owns) busy.clear(std::memory_order_release); }
+    };
+    constexpr size_t capacity = 4096;
+    __attribute__((section(".RAM_D2"))) char fifo[capacity];
+    size_t tail = 0, used = 0;
 #ifdef ROTATE_LOG_BUFFER
-    static constexpr size_t kRotateLogSize = 8192;
-    __attribute__((section(".RAM_D2"), aligned(32))) RotatingLogBuffer<kRotateLogSize> g_rotate_log;
-    static bool g_rotate_log_ready = false;
+    __attribute__((section(".RAM_D2"), aligned(32))) RotatingLogBuffer<8192> g_rotate_log;
 #endif
 
-    void ensure_log_mutex()
+    void enqueue(const char* data, size_t len)
     {
-        if (g_log_mutex == nullptr && osKernelGetState() == osKernelRunning)
-        {
-            g_log_mutex = osMutexNew(nullptr);
-        }
-
 #ifdef ROTATE_LOG_BUFFER
-        if (!g_rotate_log_ready)
-        {
-            std::memset(&g_rotate_log, 0, sizeof(g_rotate_log));
-            g_rotate_log_ready = true;
-        }
+        if (len <= UINT16_MAX)
+            g_rotate_log.push(reinterpret_cast<const uint8_t*>(data), static_cast<uint16_t>(len));
 #endif
+        if (streaming.load()) return;
+        if (len > capacity - used) { ++dropped; return; }
+        const size_t start = (tail + used) % capacity;
+        const size_t first = std::min(len, capacity - start);
+        std::memcpy(fifo + start, data, first);
+        std::memcpy(fifo, data + first, len - first);
+        used += len;
     }
-
-    void wait_tx_ready()
-    {
-        while (g_huart->gState == HAL_UART_STATE_BUSY_TX)
-        {
-            osDelay(5);
-        }
-    }
-
-    void transmit_dma(const char* str, int len)
-    {
-        if (str == nullptr || len <= 0)
-        {
-            return;
-        }
-
-        ensure_log_mutex();
-        const bool use_mutex = (g_log_mutex != nullptr);
-        if (use_mutex && osMutexAcquire(g_log_mutex, 1000) != osOK)
-        {
-            return;
-        }
-
-        size_t offset = 0;
-        size_t remaining = static_cast<size_t>(len);
-        while (remaining > 0)
-        {
-            const size_t chunk = (remaining > LOG_BUF_SIZE) ? LOG_BUF_SIZE : remaining;
-
-            wait_tx_ready();
-            std::memcpy(g_dma_tx_buf, str + offset, chunk);
-            if (HAL_UART_Transmit_DMA(g_huart, g_dma_tx_buf, static_cast<uint16_t>(chunk)) != HAL_OK)
-            {
-                break;
-            }
-
-            offset += chunk;
-            remaining -= chunk;
-        }
-
-        /* Keep the whole message contiguous on UART before another producer can reuse the DMA buffer */
-        wait_tx_ready();
-
-        if (use_mutex)
-        {
-            (void)osMutexRelease(g_log_mutex);
-        }
-    }
-
-#ifdef ROTATE_LOG_BUFFER
-    void push_rotate_log(const char* str, int len)
-    {
-        if (str == nullptr || len <= 0) return;
-
-        ensure_log_mutex();
-        const bool use_mutex = (g_log_mutex != nullptr);
-        if (use_mutex && osMutexAcquire(g_log_mutex, 1000) != osOK) return;
-
-        g_rotate_log.push(reinterpret_cast<const uint8_t*>(str), static_cast<uint16_t>(len));
-
-        if (use_mutex) (void)osMutexRelease(g_log_mutex);
-    }
-#endif
 
     void log_fmt(const char* fmt, std::va_list args)
     {
-        int n = std::vsnprintf(g_log_buf, LOG_BUF_SIZE, fmt, args);
-
-        if (n > 0)
-        {
-            int total = n;
-            if (total < static_cast<int>(LOG_BUF_SIZE))
-            {
-                if (total + 2 <= static_cast<int>(LOG_BUF_SIZE))
-                {
-                    g_log_buf[total] = '\r';
-                    g_log_buf[total + 1] = '\n';
-                    total += 2;
-                }
-            }
-            else
-            {
-                total = static_cast<int>(LOG_BUF_SIZE) - 1;
-            }
-
-            transmit_dma(g_log_buf, total);
-
-#ifdef ROTATE_LOG_BUFFER
-            push_rotate_log(g_log_buf, total);
-#endif
-        }
+        Guard guard;
+        if (!guard.owns) { ++dropped; return; }
+        int n = std::vsnprintf(g_log_buf, LOG_BUF_SIZE - 1, fmt, args);
+        if (n <= 0) return;
+        size_t len = std::min(static_cast<size_t>(n), LOG_BUF_SIZE - 2);
+        g_log_buf[len++] = '\r';
+        g_log_buf[len++] = '\n';
+        enqueue(g_log_buf, len);
     }
-} // namespace
+}
 
 void log_raw(const char* str, int len)
 {
-    if (str == nullptr)
-    {
-        return;
-    }
-    if (len < 0)
-    {
-        len = static_cast<int>(std::strlen(str));
-    }
-    transmit_dma(str, len);
+    if (!str) return;
+    Guard guard;
+    if (!guard.owns) { ++dropped; return; }
+    enqueue(str, len < 0 ? std::strlen(str) : static_cast<size_t>(len));
+}
 
-#ifdef ROTATE_LOG_BUFFER
-    push_rotate_log(str, len);
-#endif
+unsigned log_dropped() { return dropped.load(); }
+
+// Mode changes and log_service run on the same shell task.
+void log_stream_mode(int enabled)
+{
+    streaming.store(enabled != 0);
+}
+
+int log_stream_acquire()
+{
+    if (uart_busy.test_and_set(std::memory_order_acquire)) return 0;
+    if (streaming.load() && g_huart->gState == HAL_UART_STATE_READY) return 1;
+    log_stream_release();
+    return 0;
+}
+
+void log_stream_release()
+{
+    uart_busy.clear(std::memory_order_release);
+}
+
+void log_service()
+{
+    Guard guard;
+    if (!guard.owns) return;
+    if (streaming.load()) { used = 0; return; }
+    if (!used || g_huart->gState != HAL_UART_STATE_READY) return;
+    if (uart_busy.test_and_set(std::memory_order_acquire)) return;
+    const size_t n = std::min({used, capacity - tail, LOG_BUF_SIZE});
+    std::memcpy(g_dma_tx_buf, fifo + tail, n);
+    if (HAL_UART_Transmit_DMA(g_huart, g_dma_tx_buf, static_cast<uint16_t>(n)) == HAL_OK)
+    {
+        tail = (tail + n) % capacity;
+        used -= n;
+    }
+    log_stream_release();
 }
 
 void log_inf(const char* fmt, ...)
@@ -191,9 +150,8 @@ void log_dump_all(char* buf, size_t buf_size, size_t* out_len)
     if (out_len) *out_len = 0;
 
 #ifdef ROTATE_LOG_BUFFER
-    ensure_log_mutex();
-    const bool use_mutex = (g_log_mutex != nullptr);
-    if (use_mutex && osMutexAcquire(g_log_mutex, 1000) != osOK) return;
+    Guard guard;
+    if (!guard.owns || !buf || !buf_size) return;
 
     g_rotate_log.dump([&](const uint8_t* data, uint16_t len)
     {
@@ -208,7 +166,7 @@ void log_dump_all(char* buf, size_t buf_size, size_t* out_len)
         }
     });
 
-    if (use_mutex) (void)osMutexRelease(g_log_mutex);
+
 
     buf[written] = '\0';
     if (out_len) *out_len = written;

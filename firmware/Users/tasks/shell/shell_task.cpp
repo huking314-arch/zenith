@@ -144,6 +144,7 @@ extern "C" void StartShellTask(void*)
             osThreadExit();
         }
         shell.feed(std::string_view(batch.data, result.bytes_fed));
+        log_service();
         osDelay(1);
     }
 }

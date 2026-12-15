@@ -1,4 +1,4 @@
-#include "power_outer.hpp"
+﻿#include "power_outer.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -13,7 +13,7 @@ namespace power_outer
         constexpr float kTrimLimitW = 15.0f;   // 修正量钳位
         constexpr float kIntegralLimit = 15.0f;
 
-        std::atomic<bool>  g_enabled{false};   // 默认 OFF
+        std::atomic<bool>  g_enabled{true};    // 默认 ON（SC5 实测慢速外环）
         std::atomic<float> g_kp{0.02f};
         std::atomic<float> g_ki{0.004f};
 
@@ -69,11 +69,14 @@ namespace power_outer
         const float kp = g_kp.load(std::memory_order_relaxed);
         const float ki = g_ki.load(std::memory_order_relaxed);
 
+        // 单向修正：P_target 是功率上限而不是设定值。
+        // 实测低于上限是正常的（轻载），不能因此抬高上限；
+        // 只有实测超过上限（err > 0）才收紧。积分下限 0 表示"只减不增"。
         g_inner.trim_w += ki * err * dt;
-        g_inner.trim_w = std::clamp(g_inner.trim_w, -kIntegralLimit, kIntegralLimit);
+        g_inner.trim_w = std::clamp(g_inner.trim_w, 0.0f, kIntegralLimit);
 
-        const float out = g_inner.trim_w + kp * err;
-        g_inner.error_w = std::clamp(out, -kTrimLimitW, kTrimLimitW);
+        const float out = g_inner.trim_w + kp * std::max(0.0f, err);
+        g_inner.error_w = std::clamp(out, 0.0f, kTrimLimitW);
     }
 
     float trimW()

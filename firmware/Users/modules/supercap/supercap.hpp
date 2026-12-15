@@ -70,5 +70,5 @@ namespace supercap
 
     void setRefereeLimit(float watts);
     void setRefereeOnline(bool online);
-    void setBufferEnergy(float joules);
+    void setBufferEnergy(float joules, bool valid);
 }

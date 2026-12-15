@@ -118,8 +118,8 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 总线诊断的采样周期（每 N 个控制周期查一次，1 kHz 下 10 ms 一次）。
     constexpr uint32_t kBusDiagPeriodMs = 10;
 
-    // 是否把"遥控器断联"算作故障。图传解析目前是骨架版，RemoteState 永远
-    // offline，所以默认关闭；C2 重做完再打开。
+    // DriveGate stops stale control independently. A global fault would also
+    // block explicitly selected bench operation without a receiver.
     constexpr bool kFaultOnRemoteLoss = false;
 
     // 只对"上电后曾经上线过"的轮子做掉线检测。

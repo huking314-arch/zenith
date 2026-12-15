@@ -143,6 +143,43 @@ bool handleWallFlip(motor::DjiM3508Motor (&wheels)[4],
 
 } // anonymous namespace
 
+constexpr bool freshFrame(std::uint32_t now, std::uint32_t last)
+{
+    return now - last <= 100U;
+}
+
+static_assert(freshFrame(4, 0xfffffff0U) && freshFrame(100, 0) && !freshFrame(101, 0));
+static_assert([] {
+    DriveGate gate;
+    if (gate.accept(true, true, false, false)) return false;
+    if (!gate.accept(true, true, false, true)) return false;
+    if (!gate.accept(true, true, false, false)) return false;
+    if (gate.accept(false, true, false, true)) return false;
+    if (gate.accept(true, true, false, true)) return false;
+    if (gate.accept(true, false, true, false)) return false;
+    if (gate.accept(true, true, false, true)) return false;
+    if (gate.accept(true, false, true, true)) return false;
+    if (gate.accept(true, true, false, false)) return false;
+    return gate.accept(true, true, false, true);
+}());
+
+void disarm(State& s, algo::YawCompensator& yaw)
+{
+    s.sub_mode = 0;
+    s.gate.lock();
+    s.was_bench = false;
+    s.wheel_hold_init = false;
+    s.pos_hold_active = s.pos_hold_correcting = false;
+    s.pos_hold_arm_ms = 0;
+    s.kb_gear = 0;
+    s.kb_prev_ctrl = s.kb_prev_shift = false;
+    s.prev_trigger = s.prev_rbtn = s.prev_lbtn = s.prev_pause = false;
+    g_spin_entered = false;
+    g_spin_omega = g_spin_phase = g_spin_cap_dbg = 0.0f;
+    yaw.reset();
+    chassis_cmd::setBenchOverride(false);
+}
+
 bool step(State& s,
           motor::DjiM3508Motor (&wheels)[4],
           algo::MecanumSolver& solver,
@@ -166,18 +203,20 @@ bool step(State& s,
         g_spin_cap_dbg = 0.0f;
     }
 
-    // ---- 台架模式优先 -------------------------------------------------------
-    // shell `bench on` 打开后，直接让出控制权，让 chassis_task 走 bench 命令
-    // 分支（motor / motor_vel）。否则遥控在线时台架实验无法下发电流。
-    if (chassis_cmd::benchOverride())
-        return false;
-
-    // ---- wall_flip 优先 -----------------------------------------------------
-    if (handleWallFlip(wheels, snapshot, dt_s, now_ms))
-        return true;
-
-    // ---- 遥控断线 / 恢复音效 ------------------------------------------------
-    const auto remote = state::get<RemoteState>();
+    auto remote = state::get<RemoteState>();
+    // Check the HAL clock directly even if the receiver task has stalled.
+    remote.online = remote.online && freshFrame(HAL_GetTick(), remote.last_rx_ms);
+    // Also detect a missed interval if both tasks resumed on a new frame.
+    if (remote.online && s.remote_was_online && !freshFrame(remote.last_rx_ms, s.last_frame_ms))
+        remote.online = false;
+    if (remote.online) s.last_frame_ms = remote.last_rx_ms;
+    const bool lost = !remote.online && s.remote_was_online;
+    if (lost)
+    {
+        for (auto& wheel : wheels) wheel.disable();
+        motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
+        disarm(s, yaw_comp);
+    }
 
     // 航向补偿默认跟着档位走（S 档开）。yaw_follow off 之后就不再覆盖，
     // 由 yaw_switch on|off 手动决定，任意档位都能用。
@@ -243,8 +282,42 @@ bool step(State& s,
         state::write(LedState{false, 0, 0, 0});
     }
 
+    const auto stop = [&]() {
+        for (auto& wheel : wheels) wheel.disable();
+        snapshot.target_speed_rad_s.fill(0.0f);
+        motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
+        snapshot.timestamp_ms = HAL_GetTick();
+        state::write(snapshot);
+        return true;
+    };
+    const bool bench = chassis_cmd::benchOverride();
+    if (!bench && s.was_bench)
+        disarm(s, yaw_comp);
+    s.was_bench = bench;
+    if (!bench)
+    {
+        if (!remote.online)
+        {
+            if (!lost) return stop();
+            snapshot.target_speed_rad_s.fill(0.0f);
+            snapshot.timestamp_ms = HAL_GetTick();
+            state::write(snapshot);
+            return true;
+        }
+        const bool neutral = remote.ry == 0 && remote.rx == 0 && remote.lx == 0 &&
+            remote.ly == 0 && !remote.trigger && !remote.custom_left && !remote.custom_right &&
+            !remote.pause_btn && !remote.key_mask && !remote.mouse_x;
+        const bool drive = remote.switch_state == chassis_def::kChassisSwitch;
+        if (!drive && s.gate.stage == DriveGate::Stage::ready)
+            disarm(s, yaw_comp);
+        if (!s.gate.accept(remote.online, drive, remote.switch_state <= 1U, neutral))
+            return stop();
+    }
+    if (handleWallFlip(wheels, snapshot, dt_s, now_ms)) return true;
+    const bool use_remote = remote.online && !bench;
+
     // ---- 拨轮分区（带迟滞）+ 按键上升沿 ------------------------------------
-    if (remote.online)
+    if (use_remote)
     {
         const float dial  = remote.wheel;
         const int prev_zone = s.dial_zone;
@@ -348,7 +421,7 @@ bool step(State& s,
     }
 
     // ---- KEYBOARD 模式 ------------------------------------------------------
-    if (s.sub_mode == 2)
+    if (use_remote && s.sub_mode == 2)
     {
         constexpr std::int16_t kMouseDeadband = 30;
 
@@ -379,48 +452,14 @@ bool step(State& s,
             .vw_rad_s = -mouse_yaw * chassis_def::kKeyboardMaxYawRadS,
         };
 
-        const WheelSpeeds kb_targets = cornerToWheel(solver.solve(twist));
-        for (std::size_t i = 0; i < std::size(wheels); ++i)
-        {
-            if (kb_targets[i] > 0.05f || kb_targets[i] < -0.05f)
-            {
-                s.kb_brake_until = now_ms + 200u;
-                break;
-            }
-        }
-        for (std::size_t i = 0; i < std::size(wheels); ++i)
-        {
-            const float tgt = speedWithDeadband(kb_targets[i]);
-            if (tgt == 0.0f)
-            {
-                if (static_cast<std::int32_t>(s.kb_brake_until - now_ms) > 0)
-                {
-                    wheels[i].enable();
-                    wheels[i].setSpeedRadPerSec(0.0f);
-                    wheels[i].updateControl(dt_s);
-                }
-                else
-                {
-                    wheels[i].disable();
-                }
-                snapshot.target_speed_rad_s[i] = 0.0f;
-            }
-            else
-            {
-                wheels[i].enable();
-                wheels[i].setSpeedRadPerSec(tgt);
-                wheels[i].updateControl(dt_s);
-                snapshot.target_speed_rad_s[i] = tgt;
-            }
-        }
-        snapshot.timestamp_ms = now_ms;
-        state::write(snapshot);
-        motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
-        return true;
+        // Use the same motor and power limit path as stick commands.
+        wheel_targets = cornerToWheel(solver.solve(twist));
+        drive_all = true;
+        return false;
     }
 
     // ---- GIMBAL 锁死底盘 ----------------------------------------------------
-    if (s.sub_mode == 3)
+    if (use_remote && s.sub_mode == 3)
     {
         for (auto& wheel : wheels)
             wheel.disable();
@@ -431,32 +470,8 @@ bool step(State& s,
     }
 
     // ---- 遥控 S 档 / 其他档位 -----------------------------------------------
-    if (remote.online)
+    if (use_remote)
     {
-        if (remote.switch_state != chassis_def::kChassisSwitch)
-        {
-            if (s.sub_mode != 0)
-            {
-                s.sub_mode = 0;
-                log_inf("[mode] -> CHASSIS (left S gear)");
-            }
-            for (auto& wheel : wheels)
-                wheel.disable();
-            snapshot.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
-            state::write(snapshot);
-            motor::DjiM3508Motor::flushGroup(&hfdcan2, chassis_def::kCanTxGroupId);
-            if (!s.safe_logged)
-            {
-                s.safe_logged = true;
-                log_wrn("[chassis] switch=%u: chassis locked (only S=%u drives)",
-                        static_cast<unsigned>(remote.switch_state),
-                        static_cast<unsigned>(chassis_def::kChassisSwitch));
-            }
-            return true;
-        }
-
-        // S 档：解锁底盘
-        s.safe_logged = false;
         algo::ChassisTwist twist{
             .vx_m_s   =  remote.ry * chassis_def::kRemoteMaxLinearMps,
             .vy_m_s   = -remote.rx * chassis_def::kRemoteMaxLinearMps,

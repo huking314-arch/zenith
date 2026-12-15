@@ -20,6 +20,7 @@ struct Input {
     bool cap_available{false};
     std::uint8_t energy_pct{0};
     float buffer_energy_j{0.0f};
+    bool buffer_valid{false};
     bool fault_safe{false};
     bool energy_hold{false};
 };

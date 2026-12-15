@@ -47,9 +47,8 @@ namespace supercap
     std::atomic<bool>           g_auto{true};
     std::atomic<bool>           g_boost_on{false};
     std::atomic<float>          g_boost_w{30.0f};
-    std::atomic<float>          g_referee_limit_w{50.0f};
     std::atomic<bool>           g_referee_online{true};
-    std::atomic<float>          g_buffer_energy_j{0.0f};
+    std::atomic<float>          g_buffer_energy_j{-1.0f};
         // 通信质量诊断：帧间隔的最大值、以及"间隔超过 200 ms"的次数（掉线事件计数）
         std::atomic<std::uint32_t>  g_max_gap_ms{0};
         std::atomic<std::uint32_t>  g_loss_count{0};
@@ -171,10 +170,8 @@ namespace supercap
 
     void setCommand(bool enable, std::uint8_t power_limit_w)
     {
-        g_enable.store(enable, std::memory_order_relaxed);
-        g_limit_w.store(power_limit_w, std::memory_order_relaxed);
-        g_referee_limit_w.store(static_cast<float>(power_limit_w),
-                                std::memory_order_relaxed);
+        setPowerLimit(power_limit_w);
+        setEnable(enable);
     }
 
     void setEnable(bool enable)
@@ -185,8 +182,6 @@ namespace supercap
     void setPowerLimit(std::uint8_t power_limit_w)
     {
         g_limit_w.store(power_limit_w, std::memory_order_relaxed);
-        g_referee_limit_w.store(static_cast<float>(power_limit_w),
-                                std::memory_order_relaxed);
     }
 
     bool enabled()
@@ -260,7 +255,7 @@ namespace supercap
         const auto fb = g_fb.read();
         const bool automatic = g_auto.load(std::memory_order_relaxed);
         safety::Input input{};
-        input.referee_limit_w = automatic ? g_referee_limit_w.load(std::memory_order_relaxed)
+        input.referee_limit_w = automatic ? static_cast<float>(powerLimit())
                                            : g_p_target_w.load(std::memory_order_relaxed);
         input.referee_online = g_referee_online.load(std::memory_order_relaxed);
         input.cap_online = isOnline();
@@ -268,8 +263,9 @@ namespace supercap
         input.energy_pct = fb.energy_pct;
         input.energy_hold = fb.energy_hold;
         input.buffer_energy_j = g_buffer_energy_j.load(std::memory_order_relaxed);
+        input.buffer_valid = input.buffer_energy_j >= 0.0f;
         // The policy applies the energy ramp exactly once.
-        return safety::evaluate(input, automatic && boostEnabled() ? boostW() : 0.0f);
+        return safety::evaluate(input, automatic && enabled() && boostEnabled() ? boostW() : 0.0f);
     }
 
     float effectiveBoostW()
@@ -288,8 +284,6 @@ namespace supercap
         {
             const auto limit = static_cast<std::uint8_t>(
                 std::clamp(watts, 30.0f, 255.0f));
-            g_referee_limit_w.store(static_cast<float>(limit),
-                                    std::memory_order_relaxed);
             // DATA[2] is the referee limit and is deliberately kept separate
             // from the local P_target boost/derating calculation.
             g_limit_w.store(limit, std::memory_order_relaxed);
@@ -301,10 +295,9 @@ namespace supercap
         g_referee_online.store(online, std::memory_order_relaxed);
     }
 
-    void setBufferEnergy(const float joules)
+    void setBufferEnergy(const float joules, const bool valid)
     {
-        if (std::isfinite(joules))
-            g_buffer_energy_j.store(std::max(0.0f, joules),
-                                    std::memory_order_relaxed);
+        const float value = valid && std::isfinite(joules) && joules >= 0.0f ? joules : -1.0f;
+        g_buffer_energy_j.store(value, std::memory_order_relaxed);
     }
 }
