@@ -137,7 +137,7 @@ namespace shell_system
         }
         else
         {
-            log_err("[vofa] usage: vofa on | off");
+            log_err("[vofa] usage: vofa on | power | off");
         }
     }
 

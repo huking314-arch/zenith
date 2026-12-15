@@ -27,6 +27,8 @@ void cmd_pwr_outer_stat();
 // SC6 裁判功率上限同步：cap_ref on|off / cap_ref_stat
 void cmd_cap_ref(std::string_view mode);
 void cmd_cap_ref_stat();
+// SC6 压测 (e)：模拟裁判上限跳变 ref_sim <W>（0 = 关闭）
+void cmd_ref_sim(int watts);
 void cmd_speed_limits(int esc, float integral_limit, float max_output);
 void cmd_pid(int esc, float kp, float ki, float kd);
 void cmd_speed_pid(int esc, float kp, float ki, float kd);
@@ -44,10 +46,11 @@ void cmd_wheelhold(std::string_view arg);
 void cmd_poshold(std::string_view arg);
 // 航向补偿是否跟随档位（默认开）：yaw_follow on|off
 void cmd_yaw_follow(std::string_view arg);
-// 小陀螺：spin 显示 / spin_wave const|sine|bias / spin_rate <rad_s> / spin_sine <amp> <freq_hz>
+// 小陀螺：spin 显示 / spin_wave const|sine|bias|fusion / spin_rate <rad_s> / spin_sine <amp> <freq_hz>
 void cmd_spin();
 void cmd_spin_wave(std::string_view arg);
 void cmd_spin_rate(float rad_s);
+void cmd_spin_fusion(float amp, float scale);
 void cmd_spin_sine(float amp, float freq);
 // 超电（SC2）：cap 显示状态 / cap_set <en 0|1> <limit_w> 手动覆写
 void cmd_cap();
@@ -63,6 +66,8 @@ void cmd_cap_gear(std::string_view arg);
 void cmd_cap_boost(float watts);
 // SC4：显示上一周期功率限制器观测量
 void cmd_cap_power_status();
+// SC6 压测排障：一行打印超电状态 + 安全层输入（只读）
+void cmd_cap_diag();
 // 超电失联蜂鸣报警开关（默认开）：cap_alarm on|off
 void cmd_cap_alarm(std::string_view arg);
 // 报警声总开关（默认开）：buzzer on|off。只静音，不关闭保护动作。

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <cmath>
 
@@ -23,7 +23,7 @@ namespace algo
         float err_on_rad{0.035f};    // 2.0°
         float err_off_rad{0.014f};   // 0.8°
         // 纠偏时的补偿上限：介入必须平滑，不能一上来就 3°/s。
-        float slow_comp_rad_s{0.20f};
+        float slow_comp_rad_s{1.20f};
     };
 
     // 把角度展开到 (-pi, pi]。

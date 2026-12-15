@@ -26,6 +26,7 @@ namespace supercap
             std::uint8_t  available;
             std::uint8_t  status_code;
             std::uint8_t  energy_pct;
+            bool energy_hold;
             std::uint16_t motor_power_w;
             float         vbat_v;
             std::uint8_t  chassis_power_w;
@@ -86,6 +87,10 @@ namespace supercap
                     g_loss_count.fetch_add(1U, std::memory_order_relaxed);
             }
             g_rx_count.fetch_add(1U, std::memory_order_relaxed);
+            // This callback is the only writer. Publish the latch with the sample.
+            static bool held = false;
+            held = safety::nextHold(held, f.energy_pct, f.available != 0U);
+            f.energy_hold = held;
             g_fb.manipulate([&f](Feedback& slot) { slot = f; });
         }
 
@@ -102,6 +107,7 @@ namespace supercap
             // 可用状态不能在链路掉线后继续沿用旧反馈，避免 Shell 显示
             // OFFLINE 但 available=1。
             st.available        = st.online && (fb.available != 0U);
+            st.energy_hold      = fb.energy_hold;
             st.status_code      = fb.status_code;
             st.energy_pct       = fb.energy_pct;
             st.motor_power_w    = fb.motor_power_w;
@@ -249,48 +255,31 @@ namespace supercap
         return g_boost_w.load(std::memory_order_relaxed);
     }
 
-    float effectiveBoostW()
-    {
-        if (!g_boost_on.load(std::memory_order_relaxed))
-            return 0.0f;
-
-        const auto fb = g_fb.read();
-        // 超电离线时 g_fb 里是**最后一帧的旧数据**（available 可能仍是 1），
-        // 必须先判 online，否则掉线后还会继续借功率。
-        if (!isOnline())
-            return 0.0f;
-        // 不可用（欠压保护 / 未使能）时同样不能借功率，否则会超裁判上限
-        if (!fb.available)
-            return 0.0f;
-
-        const float boost = g_boost_w.load(std::memory_order_relaxed);
-        const float energy = static_cast<float>(fb.energy_pct);
-
-        // 能量门限：>15% 全额；5~15% 线性收回；<=5% 归零。
-        constexpr float kFullPct  = 15.0f;
-        constexpr float kEmptyPct = 5.0f;
-        if (energy >= kFullPct)
-            return boost;
-        if (energy <= kEmptyPct)
-            return 0.0f;
-        return boost * (energy - kEmptyPct) / (kFullPct - kEmptyPct);
-    }
-
-    float effectivePTarget()
+    safety::Decision powerDecision()
     {
         const auto fb = g_fb.read();
+        const bool automatic = g_auto.load(std::memory_order_relaxed);
         safety::Input input{};
-        input.referee_limit_w = g_auto.load(std::memory_order_relaxed)
-                                    ? g_referee_limit_w.load(std::memory_order_relaxed)
-                                    : g_p_target_w.load(std::memory_order_relaxed);
+        input.referee_limit_w = automatic ? g_referee_limit_w.load(std::memory_order_relaxed)
+                                           : g_p_target_w.load(std::memory_order_relaxed);
         input.referee_online = g_referee_online.load(std::memory_order_relaxed);
         input.cap_online = isOnline();
         input.cap_available = input.cap_online && fb.available != 0U;
         input.energy_pct = fb.energy_pct;
+        input.energy_hold = fb.energy_hold;
         input.buffer_energy_j = g_buffer_energy_j.load(std::memory_order_relaxed);
-        const float requested_boost = g_auto.load(std::memory_order_relaxed)
-                                          ? effectiveBoostW() : 0.0f;
-        return safety::evaluate(input, requested_boost).target_w;
+        // The policy applies the energy ramp exactly once.
+        return safety::evaluate(input, automatic && boostEnabled() ? boostW() : 0.0f);
+    }
+
+    float effectiveBoostW()
+    {
+        return powerDecision().boost_w;
+    }
+
+    float effectivePTarget()
+    {
+        return powerDecision().target_w;
     }
 
     void setRefereeLimit(const float watts)

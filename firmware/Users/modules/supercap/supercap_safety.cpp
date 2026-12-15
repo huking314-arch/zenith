@@ -12,11 +12,11 @@ constexpr float kMaxRefereeLimitW = 255.0f;
 constexpr float kOfflineMarginW = 10.0f;
 constexpr float kBufferReserveJ = 30.0f;
 constexpr float kBufferScale = 0.80f;
-constexpr float kEnergyEmptyPct = 5.0f;
+constexpr float kEnergyEmptyPct = kCutoffPct;
 constexpr float kEnergyFullBoostPct = 15.0f;
 }
 
-Decision evaluate(const Input& input, const float requested_boost_w) {
+static constexpr Decision decide(const Input& input, const float requested_boost_w) {
     Decision out{};
     const float raw_ref = std::isfinite(input.referee_limit_w)
                               ? input.referee_limit_w
@@ -39,17 +39,18 @@ Decision evaluate(const Input& input, const float requested_boost_w) {
                      : std::max(kMinRefereeLimitW,
                                 out.referee_limit_w - kOfflineMarginW);
 
-    // A missing or unavailable capacitor means no boost. The chassis can
-    // continue at a conservative referee-based target without borrowing from
-    // the capacitor. A valid capacitor below 5% must stop discharge entirely.
-    if (!input.cap_online || !input.cap_available) {
-        out.target_w = std::max(0.0f, base);
-        out.conservative = true;
+    const bool low_buffer = input.buffer_energy_j > 0.0f &&
+                            input.buffer_energy_j < kBufferReserveJ;
+    // Keep driving on base power while recharge inhibits boost.
+    if (input.cap_online && (input.energy_hold ||
+                             (input.cap_available && input.energy_pct <= kCutoffPct))) {
+        out.target_w = low_buffer ? base * kBufferScale : base;
         return out;
     }
 
-    if (input.energy_pct <= kEnergyEmptyPct) {
-        out.target_w = 0.0f;
+    if (!input.cap_online || !input.cap_available) {
+        out.target_w = std::max(0.0f, base);
+        out.conservative = true;
         return out;
     }
 
@@ -63,8 +64,7 @@ Decision evaluate(const Input& input, const float requested_boost_w) {
         effective_boost = boost * std::clamp(ratio, 0.0f, 1.0f);
     }
 
-    if (input.buffer_energy_j > 0.0f &&
-        input.buffer_energy_j < kBufferReserveJ) {
+    if (low_buffer) {
         base *= kBufferScale;
         effective_boost = 0.0f;
         out.conservative = true;
@@ -77,4 +77,49 @@ Decision evaluate(const Input& input, const float requested_boost_w) {
     out.discharge_allowed = effective_boost > 0.0f || base > 0.0f;
     return out;
 }
+// Exercise the complete cutoff/recharge sequence at compile time.
+static constexpr bool checkRecovery()
+{
+    Input in{};
+    in.cap_online = in.cap_available = true;
+    for (const auto pct : {5, 0, 6, 5, 7, 9}) {
+        in.energy_pct = static_cast<std::uint8_t>(pct);
+        in.energy_hold = nextHold(in.energy_hold, in.energy_pct, true);
+        const auto d = decide(in, 30);
+        if (!in.energy_hold || d.target_w != 40 || d.boost_w != 0 || d.discharge_allowed)
+            return false;
+    }
+    in.referee_online = true;
+    if (decide(in, 30).target_w != 50) return false;
+    in.referee_limit_w = 35;
+    if (decide(in, 30).target_w != 35) return false;
+    in.buffer_energy_j = 10;
+    if (decide(in, 30).target_w != 28) return false;
+    in.fault_safe = true;
+    if (decide(in, 30).target_w != 0) return false;
+    in.fault_safe = false;
+    in.buffer_energy_j = 0;
+    in.referee_limit_w = 50;
+    in.referee_online = false;
+    if (!nextHold(true, 99, false) || !nextHold(true, 255, true)) return false;
+    in.cap_online = false;
+    if (decide(in, 30).target_w != 40) return false;
+    in.cap_online = true;
+    in.energy_pct = 10;
+    in.energy_hold = nextHold(in.energy_hold, in.energy_pct, true);
+    if (in.energy_hold || decide(in, 30).target_w != 55) return false;
+    in.energy_pct = 15;
+    if (decide(in, 30).target_w != 70) return false;
+    in.referee_online = true;
+    if (decide(in, 30).target_w != 80) return false;
+    in.energy_pct = 10;
+    return decide(in, 30).target_w == 65 && decide(in, 0).target_w == 50;
+}
+static_assert(checkRecovery());
+
+Decision evaluate(const Input& input, float requested_boost_w)
+{
+    return decide(input, requested_boost_w);
+}
+
 } // namespace supercap::safety

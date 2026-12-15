@@ -86,14 +86,17 @@ namespace
         writeChannel(18, pl.boost_eff_w);
         writeChannel(19, static_cast<float>(HAL_GetTick()));   // t_ms
         writeChannel(20, pl.p_meas_lpf_w);                     // LPF 实测功率
-        writeChannel(21, pl.outer_correction_w);               // 外环修正量
-        writeChannel(22, pl.p_eff_w);                          // 外环输出目标
+        // 临时诊断（小陀螺走直线排查）：I21 = IMU yaw(rad)，I22 = gyro z(rad/s)
+        // 覆盖原来的外环通道（外环默认关闭，I21/I22 恒为 0）。
+        const auto imu = state::get<ImuState>();
+        writeChannel(21, imu.euler_angle.yaw);                  // 临时：yaw
+        writeChannel(22, imu.gyro.z);                           // 临时：gyro_z
     }
 } // namespace
 
 extern "C" void VofaSetMode(const int mode)
 {
-    g_mode.store(mode, std::memory_order_relaxed);
+    g_mode.store(mode == VOFA_MODE_ON ? VOFA_MODE_ON : VOFA_MODE_OFF, std::memory_order_relaxed);
 }
 
 extern "C" int VofaGetMode()
@@ -122,7 +125,8 @@ extern "C" void StartVofaTask(void* argument)
 
     for (;;)
     {
-        if (g_mode.load(std::memory_order_relaxed) == VOFA_MODE_OFF)
+        const int mode = g_mode.load(std::memory_order_relaxed);
+        if (mode != VOFA_MODE_ON)
         {
             osDelay(kPeriodMs);
             continue;
@@ -130,9 +134,6 @@ extern "C" void StartVofaTask(void* argument)
 
         buildFrame();
         std::memcpy(g_frame + CHANNELS * sizeof(float), &FRAME_TAIL_WORD, TAIL_SIZE);
-
-        // 走 UART10（无线调试器透传 → COM21）。阻塞发送约 5.9 ms，
-        // 只会阻塞本任务，不影响 500 Hz 底盘环。
         const HAL_StatusTypeDef rc =
             HAL_UART_Transmit(&huart10, g_frame, FRAME_SIZE, kTxTimeoutMs);
         if (rc == HAL_OK)
@@ -143,9 +144,7 @@ extern "C" void StartVofaTask(void* argument)
             g_last_rc.store(static_cast<uint8_t>(rc), std::memory_order_relaxed);
         }
 
-        // Do not add a full 10 ms after the blocking UART transfer. That would
-        // reduce the effective rate to about 55 Hz. The transfer time defines
-        // the 100 Hz cadence, with a small yield between frames.
+        // Yield after the blocking transfer.
         osDelay(kInterFrameDelayMs);
     }
 }

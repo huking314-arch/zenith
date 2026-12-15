@@ -28,7 +28,7 @@ namespace
         windshell::make_command<cmd_sys_info>   ("info",         "info"),
         windshell::make_command<cmd_imu>         ("imu",          "imu"),
         windshell::make_command<cmd_imu_cal>     ("imu_cal",      "imu_cal  (re-zero gyro bias, must be still)"),
-        windshell::make_command<cmd_vofa>        ("vofa",         "vofa on|off  (16ch power stream, shell garbled)"),
+        windshell::make_command<cmd_vofa>        ("vofa",         "vofa on|power|off (23ch, shared UART)"),
         windshell::make_command<cmd_referee>     ("referee",      "referee  (PM02 User port status)"),
         windshell::make_command<cmd_ui>          ("ui",           "ui on|off|test  (custom UI dashboard)"),
         windshell::make_command<cmd_ui_stat>     ("ui_stat",      "ui_stat  (UI USART1 TX diagnosis)"),
@@ -68,6 +68,7 @@ namespace
         windshell::make_command<cmd_pwr_outer_stat>("outer_stat",  "outer_stat (SC5 outer loop diagnosis)"),
         windshell::make_command<cmd_cap_ref>      ("cap_ref",      "cap_ref on|off (SC6 referee limit sync)"),
         windshell::make_command<cmd_cap_ref_stat> ("cap_ref_stat", "cap_ref_stat (referee limit sync status)"),
+        windshell::make_command<cmd_ref_sim>      ("ref_sim",      "ref_sim <0..255> (simulate referee limit, 0=off)"),
         // PID / 限幅
         windshell::make_command<cmd_pid>          ("pid",          "pid <esc 0-4> <kp> <ki> <kd>"),
         windshell::make_command<cmd_speed_pid>    ("speed_pid",    "speed_pid <esc 0-4> <kp> <ki> <kd>"),
@@ -86,8 +87,9 @@ namespace
         windshell::make_command<cmd_yaw_follow>   ("yaw_follow",   "yaw_follow on|off  (heading hold follows the S switch)"),
         // 小陀螺波形
         windshell::make_command<cmd_spin>         ("spin",         "spin  (show spin waveform state)"),
-        windshell::make_command<cmd_spin_wave>    ("spin_wave",    "spin_wave const|sine|bias"),
+        windshell::make_command<cmd_spin_wave>    ("spin_wave",    "spin_wave const|sine|bias|fusion"),
         windshell::make_command<cmd_spin_rate>    ("spin_rate",    "spin_rate <rad_per_s>"),
+        windshell::make_command<cmd_spin_fusion>  ("spin_fusion",  "spin_fusion <amp_rad_s> <time_scale>"),
         windshell::make_command<cmd_spin_sine>    ("spin_sine",    "spin_sine <amp_rad_s> <freq_hz>"),
         // 超电（FDCAN2）
         windshell::make_command<cmd_cap>              ("cap",          "cap  (supercap status)"),
@@ -97,6 +99,7 @@ namespace
         windshell::make_command<cmd_cap_gear>         ("cap_gear",     "cap_gear on|off  (boost gear, also pause btn)"),
         windshell::make_command<cmd_cap_boost>        ("cap_boost",    "cap_boost <watts>  (boost amount, default 30)"),
         windshell::make_command<cmd_cap_power_status> ("cap_pwr_stat", "cap_pwr_stat  (last power limiter cycle snapshot)"),
+        windshell::make_command<cmd_cap_diag>       ("cap_diag",     "cap_diag  (supercap + safety layer, read-only)"),
         windshell::make_command<cmd_cap_alarm>        ("cap_alarm",    "cap_alarm on|off  (beep every 2 s while offline)"),
         windshell::make_command<cmd_buzzer>       ("sound",        "sound on|off  (mute all automatic alarms)"),
         windshell::make_command<cmd_buzz>         ("buzz",         "buzz  (buzzer queue and last alarm source)"),

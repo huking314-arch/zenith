@@ -88,7 +88,7 @@ constexpr std::uint8_t kTeamChassisLimitW = 50;
     // 平移打杆时：先收窄起伏 → 再降速 → 但不低于 kSpinMinRadS（生存底线）。
     // 满杆平移 1.4 m/s 时预算上限 4.10 rad/s，被 4.5 兜住 → 逆解等比缩放约 5%。
     constexpr float kSpinWheelBudgetRatio = 1.0f;
-    constexpr float kSpinMinRadS = 4.5f;
+    constexpr float kSpinMinRadS = 2.0f;
     constexpr float kSpinRateSlewRadS2 = 20.0f; // 只限加速，减速立即生效
 
     // 正弦：sine 过零会停住；bias 在 [rate, rate+amp] 起伏、不过零（默认）。

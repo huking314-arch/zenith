@@ -1,0 +1,14 @@
+{
+  "out_dir": "D:/conestm32/HELLO/out",
+  "note": "SC5 离线回归数据集。文件在 out/（gitignore），这里只记清单与用途。",
+  "sets": [
+    {"name": "v3",  "file": "sc5_v3.npy",      "desc": "低功率训练集 4~78 W（限幅 100 W）"},
+    {"name": "150b","file": "sc5_150b.npy",    "desc": "高功率训练集（到 182 W）"},
+    {"name": "A",   "file": "stress_a.npy",    "desc": "SC6(a) 小陀螺 30 s"},
+    {"name": "A2",  "file": "stress_a2.npy",   "desc": "SC6(a2) 小陀螺 + 档位切换"},
+    {"name": "B",   "file": "stress_b.npy",    "desc": "SC6(b) 顶墙/堵转与松杆"},
+    {"name": "C",   "file": "stress_c.npy",    "desc": "SC6(c) 放空与回充"},
+    {"name": "C2",  "file": "stress_c2.npy",   "desc": "SC6(c2) 低电量与恢复"},
+    {"name": "D2",  "file": "stress_d2.npy",   "desc": "SC6(d) 超电热插拔（放电后接入）"}
+  ]
+}

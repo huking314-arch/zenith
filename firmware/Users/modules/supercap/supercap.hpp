@@ -62,6 +62,7 @@ namespace supercap
 
     /// 本周期实际生效的加速量（已按能量门限折算，可能为 0）。
     [[nodiscard]] float effectiveBoostW();
+    [[nodiscard]] safety::Decision powerDecision();
 
     /// 本周期真正给功率限制器用的目标值。
     /// 自动模式：DATA[2] + effectiveBoostW()；手动模式：pTarget()。

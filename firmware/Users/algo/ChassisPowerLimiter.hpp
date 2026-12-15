@@ -10,23 +10,26 @@ namespace zenith::power {
 // four-wheel floor cannot be met physically, so limit() outputs zero current
 // and reports the model-predicted floor.
 //
-// SC5 实车拟合值（v3 采集：98 Hz、4421 有效样本、4~78 W，见
-// firmware/docs/SC5_功率模型测绘.md）：
-//   验证集（时间切分 25%）100 帧窗口 RMSE 3.79 W / MAE 3.52 W / bias +3.55 W
-//   ki2/kw2/C_total 全为正；等效 R = 0.0093 ohm（低于型号 0.06，铜损被
-//   kw2 项部分吸收）
-// ⚠ 适用范围：电机侧功率 4~78 W（本车电池 50 W 限功下的实际工作区间）。
-//   >80 W（如开加速档）未经验证，外出该区间请依赖 outer 慢速外环兜底。
+// SC5 实车拟合值（v3 + 高转速采集 sc5_rpm + 高功率 150b/high2，见
+// firmware/docs/SC5_功率模型测绘.md 与 tools/sc5_regression.py）：
+//   低段 <80 W：ki2=8.9401e-9, kw2=1.5511e-7, cidlew=0
+//   高段 >=100 W：highkw2=7.8924e-7（ki2/cidlew 与低段相同）
+//   80~100 W 线性混合（segmentthresholdw / segmentblendwidthw）
+//   回归验证（lag=1，100 帧窗口）：A/A2/B/C/C2 全部 2.2~4.7 W；
+//   v3 低速参考集 7.11 W（测量问题，非验收批次）
+// ⚠ 超电上报的 DATA[3]（电机功率）在低功率段明显偏低（实测 2000 rpm 时
+//   chassis ~12.7 W 而 motor ~0.8 W），本轮参数拟合受该测量问题影响。
+//   电机侧功率 4~78 W 为已验证区间；更高区间依赖 outer 慢速外环兜底。
 struct MotorPowerModelParams {
     float ktorquerpm{1.99688994e-6f};
-    float ki2{5.5169e-8f};
-    float kw2{3.5757e-8f};
-    float cidlew{0.05f};
+    float ki2{8.9401e-9f};
+    float kw2{1.5511e-7f};
+    float cidlew{0.0f};
     // Optional continuous high-power calibration. Defaults equal the base
     // model, so existing configurations retain identical behavior.
-    float highki2{5.5169e-8f};
-    float highkw2{6.421591e-7f};
-    float highcidlew{0.05f};
+    float highki2{8.9401e-9f};
+    float highkw2{7.8924e-7f};
+    float highcidlew{0.0f};
     float segmentthresholdw{80.0f};
     float segmentblendwidthw{20.0f};
     float maxrawcurrent{16000.0f};

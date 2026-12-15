@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """把 VOFA JustFloat 原始采集（.bin）转成 SC5 拟合用的 CSV。
 
-自动识别 19 通道（旧）、20 通道（带 t_ms）与 23 通道（SC5 完整诊断）帧格式。
+支持 19、20、23 和 40 通道 JustFloat 帧。
 
 用法：
     python vofa_bin2csv.py out/vofa_fit.bin            # 生成同名 .csv
@@ -12,9 +12,7 @@
     chassis_power_w, p_pred_initial_w, p_pred_limited_w, p_target_w,
     energy_pct, was_limited
 
-注意：SC5 帧间隔由设备 100 Hz 定时器决定，经无线 DAP 桥后应接近 100 Hz，
-因此 t_ms 只能来自固件的 t_ms 通道；旧格式（19 通道）没有时间戳，
-只能用帧号推算，脚本会在 stderr 提示。
+使用通道 19 的设备时钟。旧 19 通道格式只能按标称帧率估算。
 """
 import argparse
 import struct
@@ -33,7 +31,7 @@ COLS_19 = (["cmd_raw0", "cmd_raw1", "cmd_raw2", "cmd_raw3"]
 
 def load_frames(path: Path):
     raw = path.read_bytes()
-    idx, s = [], 0
+    idx, s = [-4], 0
     while True:
         i = raw.find(TAIL, s)
         if i < 0:
@@ -48,8 +46,8 @@ def load_frames(path: Path):
             bad += 1
             continue
         n = len(payload) // 4
-        if n not in (19, 20, 23):
-            bad += 1
+        if n not in (19, 20, 23, 40):
+            bad += int(a >= 0)
             continue
         vals = struct.unpack(f"<{n}f", payload)
         frames.append(vals)
@@ -69,7 +67,7 @@ def main() -> int:
         print(f"{path.name}: {len(frames)} 帧, 异常 {bad} 帧", file=sys.stderr)
         if not frames:
             continue
-        if len(frames[0]) in (20, 23):
+        if any(len(v) >= 20 for v in frames):
             has_ts = True
         rows.extend(frames)
 
@@ -84,11 +82,14 @@ def main() -> int:
                   "motor_power_w", "vbat_v", "chassis_power_w",
                   "p_pred_initial_w", "p_pred_limited_w", "p_target_w",
                   "energy_pct", "was_limited"]
+        extra = "scale p_ref_w boost_eff_w device_ms p_meas_lpf_w outer_correction_w p_eff_w buffer_energy_j cap_online cap_available ref_online ref_limit_w power_heat_age_ms cap_rx_age_ms queued_001_limit_w queued_001_ms queued_001_count queue_001_failures energy_hold requested_target_w target_ms sim_limit_w ref_power_w cap_rx_count".split()
+        indices = [14, *range(17, 40)]
+        header.extend(extra)
         fh.write(",".join(header) + "\n")
         t0 = None
         for i, v in enumerate(rows):
-            if has_ts and len(v) in (20, 23):
-                t_ms = v[19] if len(v) == 23 else v[19]
+            if len(v) >= 20:
+                t_ms = v[19]
                 if t0 is None:
                     t0 = t_ms
                 t_rel = t_ms - t0
@@ -117,6 +118,7 @@ def main() -> int:
                 "%.1f" % energy,
                 "%d" % limited,
             ]
+            fields.extend(format(v[j], ".9g") if j < len(v) else "" for j in indices)
             fh.write(",".join(fields) + "\n")
 
     if not has_ts:

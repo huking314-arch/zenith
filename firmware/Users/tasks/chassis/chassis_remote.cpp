@@ -498,8 +498,21 @@ bool step(State& s,
             if (has_ripple)
             {
                 constexpr float kTwoPi = 6.283185307179586f;
-                phase_sin = std::sin(g_spin_phase);
-                g_spin_phase += kTwoPi * g_spin_tuning.freq_hz * dt_s;
+                if (g_spin_tuning.wave == chassis_cmd::SpinWave::fusion)
+                {
+                    // Common phase at 0.1 rad/s keeps all three harmonics continuous at wrap.
+                    const float p = g_spin_phase;
+                    phase_sin = (8.0f * std::sin(7.0f * p) +
+                                 5.0f * std::sin(13.0f * p) +
+                                 2.0f * std::sin(21.0f * p)) / 15.0f;
+                    g_spin_phase += 0.1f * g_spin_tuning.fusion_scale *
+                                    (dt_s > 0.020f ? 0.020f : dt_s);
+                }
+                else
+                {
+                    phase_sin = std::sin(g_spin_phase);
+                    g_spin_phase += kTwoPi * g_spin_tuning.freq_hz * dt_s;
+                }
                 if (g_spin_phase >= kTwoPi) g_spin_phase -= kTwoPi;
                 if (g_spin_tuning.wave == chassis_cmd::SpinWave::sine)
                 {
@@ -536,7 +549,8 @@ bool step(State& s,
                 spin_cap = 0.0f;
 
             // 让路顺序：先收窄起伏 → 再降速 → 不低于 kSpinMinRadS
-            if (has_ripple && g_spin_tuning.wave == chassis_cmd::SpinWave::bias)
+            if (g_spin_tuning.wave == chassis_cmd::SpinWave::bias ||
+                g_spin_tuning.wave == chassis_cmd::SpinWave::fusion)
             {
                 float amp_eff = g_spin_tuning.amp_rad_s;
                 const float room = spin_cap - g_spin_tuning.rate_rad_s;

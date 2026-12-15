@@ -93,6 +93,10 @@ namespace chassis_cmd
     void setRefLimitEnabled(bool on);
     [[nodiscard]] bool refLimitEnabled();
 
+    // SC6 压测：模拟裁判上限（0 = 关闭）。非 0 时 DATA[2] 守卫改用该值。
+    void setRefSimW(std::uint16_t watts);
+    [[nodiscard]] std::uint16_t refSimW();
+
     // Runtime velocity-PID gains, applied by the chassis task to the driver.
     // wheel: 0..3 selects one ESC, kAllWheels applies to the whole group.
     constexpr std::uint8_t kAllWheels = 0xFF;
@@ -175,6 +179,7 @@ namespace chassis_cmd
         constant = 0,
         sine     = 1,
         bias     = 2,
+        fusion   = 3,
     };
 
     struct SpinTuning
@@ -183,6 +188,7 @@ namespace chassis_cmd
         float rate_rad_s{chassis_def::kSpinRateRadS};   // 恒速值 / bias 的直流分量
         float amp_rad_s{chassis_def::kSpinSineAmpRadS};
         float freq_hz{chassis_def::kSpinSineFreqHz};
+        float fusion_scale{1.0f};
     };
 
     void setSpin(const SpinTuning& tuning);

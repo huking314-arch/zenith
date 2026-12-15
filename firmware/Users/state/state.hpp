@@ -133,6 +133,7 @@ struct SuperCapState
 {
     bool online;
     bool available;
+    bool energy_hold;         // 低电量锁定（≤5% 锁，<10% 保持），供排障观测
     uint8_t status_code;
     uint8_t energy_pct;
     uint16_t motor_power_w;   // 已 <<1 还原（0..500 W）

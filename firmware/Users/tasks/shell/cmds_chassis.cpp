@@ -131,7 +131,7 @@ namespace shell_chassis
                     static_cast<double>(cs.spin_omega),
                     static_cast<double>(cs.spin_cap),
                     (sw == chassis_cmd::SpinWave::constant) ? "const"
-                        : (sw == chassis_cmd::SpinWave::sine) ? "sine" : "bias");
+                        : (sw == chassis_cmd::SpinWave::sine) ? "sine" : (sw == chassis_cmd::SpinWave::fusion ? "fusion" : "bias"));
         }
 
         const auto req = chassis_cmd::poll();
@@ -354,12 +354,30 @@ namespace shell_chassis
     void cmd_cap_ref_stat()
     {
         const auto ref = state::get<RefereeState>();
-        log_inf("[cap_ref] %s  referee=%s limit=%u W  team_cap=%u W  DATA[2]=%u W",
+        const std::uint16_t sim = chassis_cmd::refSimW();
+        log_inf("[cap_ref] %s  referee=%s limit=%u W  sim=%u W  team_cap=%u W  DATA[2]=%u W",
                 chassis_cmd::refLimitEnabled() ? "ON" : "OFF",
                 ref.online ? "online" : "offline",
                 static_cast<unsigned>(ref.chassis_power_limit_w),
+                static_cast<unsigned>(sim),
                 static_cast<unsigned>(chassis_def::kTeamChassisLimitW),
                 static_cast<unsigned>(supercap::powerLimit()));
+    }
+
+    // SC6 压测 (e)：模拟裁判上限跳变。ref_sim <W>，ref_sim 0 关闭
+    void cmd_ref_sim(int watts)
+    {
+        if (watts < 0 || watts > 255)
+        {
+            log_err("[ref_sim] usage: ref_sim <0..255>  (0 = off)");
+            return;
+        }
+        chassis_cmd::setRefSimW(static_cast<std::uint16_t>(watts));
+        if (watts == 0)
+            log_inf("[ref_sim] OFF: back to real referee limit");
+        else
+            log_inf("[ref_sim] simulating referee limit %d W (clamped to team cap)",
+                    watts);
     }
 
     void cmd_speed_limits(int esc, float integral_limit, float max_output)
@@ -631,6 +649,7 @@ namespace shell_chassis
             {
             case chassis_cmd::SpinWave::constant: return "const";
             case chassis_cmd::SpinWave::sine:     return "sine";
+            case chassis_cmd::SpinWave::fusion:   return "fusion";
             default:                              return "bias";
             }
         }
@@ -656,7 +675,7 @@ namespace shell_chassis
             min_w = 0.0f;
             max_w = t.amp_rad_s;
         }
-        else if (t.wave == chassis_cmd::SpinWave::bias)
+        else if (t.wave == chassis_cmd::SpinWave::bias || t.wave == chassis_cmd::SpinWave::fusion)
         {
             min_w = t.rate_rad_s;
             max_w = t.rate_rad_s + t.amp_rad_s;
@@ -666,7 +685,12 @@ namespace shell_chassis
         const float min_wheel = spin_util::peakWheelRadS(min_w);
         const bool  over      = max_wheel > chassis_def::kMaxWheelRadS;
 
-        log_inf("spin: wave=%s  rate=%.2f  amp=%.2f rad/s  freq=%.2f Hz",
+        if (t.wave == chassis_cmd::SpinWave::fusion)
+            log_inf("spin: wave=fusion rate=%.2f amp=%.2f rad/s scale=%.2fx",
+                    static_cast<double>(t.rate_rad_s), static_cast<double>(t.amp_rad_s),
+                    static_cast<double>(t.fusion_scale));
+        else
+            log_inf("spin: wave=%s  rate=%.2f  amp=%.2f rad/s  freq=%.2f Hz",
                 spin_util::waveName(t.wave),
                 static_cast<double>(t.rate_rad_s),
                 static_cast<double>(t.amp_rad_s),
@@ -682,6 +706,9 @@ namespace shell_chassis
         {
         case chassis_cmd::SpinWave::sine:
             log_inf("  sine: omega crosses zero every cycle -> brief stop window");
+            break;
+        case chassis_cmd::SpinWave::fusion:
+            log_inf("  fusion: weights 8/5/2, period %.2f s", 62.831853 / t.fusion_scale);
             break;
         case chassis_cmd::SpinWave::bias:
             log_inf("  bias: floor=rate, no slow trough (min %.1f rad/s)",
@@ -715,10 +742,11 @@ namespace shell_chassis
         auto t = chassis_cmd::spin();
         if      (arg == "const") t.wave = chassis_cmd::SpinWave::constant;
         else if (arg == "sine")  t.wave = chassis_cmd::SpinWave::sine;
+        else if (arg == "fusion") t.wave = chassis_cmd::SpinWave::fusion;
         else if (arg == "bias")  t.wave = chassis_cmd::SpinWave::bias;
         else
         {
-            log_err("[spin_wave] use: spin_wave const | sine | bias");
+            log_err("[spin_wave] use: spin_wave const | sine | bias | fusion");
             return;
         }
         chassis_cmd::setSpin(t);
@@ -741,6 +769,21 @@ namespace shell_chassis
                 static_cast<double>(peak),
                 static_cast<unsigned>(100.0f * peak / chassis_def::kMaxWheelRadS),
                 (peak > chassis_def::kMaxWheelRadS) ? " ← 超限会等比缩放" : "");
+    }
+
+    void cmd_spin_fusion(float amp, float scale)
+    {
+        if (!(amp >= 0.0f && amp <= 4.0f && scale >= 0.1f && scale <= 5.0f))
+        {
+            log_err("[spin_fusion] amp 0..4 rad/s, scale 0.1..5");
+            return;
+        }
+        auto t = chassis_cmd::spin();
+        t.amp_rad_s = amp;
+        t.fusion_scale = scale;
+        chassis_cmd::setSpin(t);
+        log_inf("[spin_fusion] amp=%.2f rad/s scale=%.2fx",
+                static_cast<double>(amp), static_cast<double>(scale));
     }
 
     void cmd_spin_sine(float amp, float freq)
@@ -882,6 +925,28 @@ namespace shell_chassis
                 static_cast<double>(watts),
                 static_cast<double>(supercap::effectiveBoostW()),
                 static_cast<double>(supercap::effectivePTarget()));
+    }
+
+    // SC6 压测排障：一行打印超电状态 + 安全层输入（只读，不改任何门限）。
+    void cmd_cap_diag()
+    {
+        const auto s = state::get<SuperCapState>();
+        const auto ref = state::get<RefereeState>();
+        const auto age_ms = s.last_rx_ms == 0U ? 0U : HAL_GetTick() - s.last_rx_ms;
+        log_inf("cap_diag online=%d avail=%d hold=%d status=0x%02X energy=%u%% "
+                "boost_en=%d boost_eff=%.1f P_target=%.1f DATA[2]=%u "
+                "ref_online=%d ref_limit=%u buf=%uJ age=%lu ms raw=%02X %02X %02X %02X %02X %02X %02X %02X",
+                s.online ? 1 : 0, s.available ? 1 : 0, s.energy_hold ? 1 : 0,
+                static_cast<unsigned>(s.status_code), static_cast<unsigned>(s.energy_pct),
+                supercap::boostEnabled() ? 1 : 0,
+                static_cast<double>(supercap::effectiveBoostW()),
+                static_cast<double>(supercap::effectivePTarget()),
+                static_cast<unsigned>(supercap::powerLimit()),
+                ref.online ? 1 : 0,
+                static_cast<unsigned>(ref.chassis_power_limit_w),
+                static_cast<unsigned>(ref.buffer_energy_j),
+                static_cast<unsigned long>(age_ms),
+                s.raw[0], s.raw[1], s.raw[2], s.raw[3], s.raw[4], s.raw[5], s.raw[6], s.raw[7]);
     }
 
     void cmd_cap_power_status()

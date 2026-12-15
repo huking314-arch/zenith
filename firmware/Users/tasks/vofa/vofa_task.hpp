@@ -6,7 +6,7 @@
 // JustFloat 数据流开关。VOFA 与 Shell 共用 USB CDC（COM21），
 // 同时打开会让两边都是乱码，所以默认关闭。
 #define VOFA_MODE_OFF 0
-#define VOFA_MODE_ON  1   // 16 ch：SC5 功率模型（电流 / 转速 / 预测 / 实测）
+#define VOFA_MODE_ON  1
 
 #ifdef __cplusplus
 extern "C" {

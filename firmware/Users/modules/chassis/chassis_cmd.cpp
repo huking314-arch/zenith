@@ -23,6 +23,7 @@ namespace chassis_cmd
         std::atomic<bool> g_bench_override{false};
         // SC6：DATA[2] 跟随裁判上限（只降不升），默认打开
         std::atomic<bool> g_ref_limit_enabled{true};
+        std::atomic<std::uint16_t> g_ref_sim_w{0};   // ref_sim 模拟裁判上限
         std::atomic<bool> g_gain_pending{false};
 
 
@@ -268,6 +269,18 @@ namespace chassis_cmd
     bool refLimitEnabled()
     {
         return g_ref_limit_enabled.load(std::memory_order_acquire);
+    }
+
+    // SC6 压测用的模拟裁判上限：0 = 关闭。非 0 时 chassis_task 的 DATA[2] 守卫
+    // 忽略真实裁判值、改用该值（仍受本队硬上限 50 W 钳位）。
+    void setRefSimW(const std::uint16_t watts)
+    {
+        g_ref_sim_w.store(watts, std::memory_order_release);
+    }
+
+    std::uint16_t refSimW()
+    {
+        return g_ref_sim_w.load(std::memory_order_acquire);
     }
 
     void setLoopMode(const std::uint8_t mode)

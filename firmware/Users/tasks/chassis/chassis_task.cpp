@@ -133,10 +133,15 @@ extern "C" void StartChassisTask(void*)
             {
                 const auto ref = state::get<RefereeState>();
                 static std::uint8_t s_applied = 0;
-                if (ref.online && ref.chassis_power_limit_w != 0U)
+                // ref_sim：台架模拟裁判上限（0 = 关闭）。用于 SC6 压测 (e) 验证切换。
+                const std::uint16_t sim_w = chassis_cmd::refSimW();
+                const bool sim_active = sim_w != 0U;
+                if (sim_active || (ref.online && ref.chassis_power_limit_w != 0U))
                 {
+                    const std::uint16_t source_w =
+                        sim_active ? sim_w : ref.chassis_power_limit_w;
                     const auto clamped = static_cast<std::uint8_t>(
-                        std::min<std::uint16_t>(ref.chassis_power_limit_w,
+                        std::min<std::uint16_t>(source_w,
                                                 chassis_def::kTeamChassisLimitW));
                     // 300 W/s 斜坡：10 Hz 更新一次 → 每拍最多 30 W
                     constexpr std::uint8_t kSlewW = 30;
@@ -151,9 +156,10 @@ extern "C" void StartChassisTask(void*)
                     {
                         s_applied = target;
                         supercap::setPowerLimit(target);
-                        log_inf("[cap_ref] DATA[2] -> %u W (referee %u W, team cap %u W)",
+                        log_inf("[cap_ref] DATA[2] -> %u W (%s %u W, team cap %u W)",
                                 static_cast<unsigned>(target),
-                                static_cast<unsigned>(ref.chassis_power_limit_w),
+                                sim_active ? "sim" : "referee",
+                                static_cast<unsigned>(source_w),
                                 static_cast<unsigned>(chassis_def::kTeamChassisLimitW));
                     }
                 }
@@ -372,9 +378,10 @@ extern "C" void StartChassisTask(void*)
             // cap_pwr_stat / VOFA 的功率通道会一直停在旧值（实测 age 到 4.6 s）。
             {
                 PowerLimitState pls{};
-                pls.p_target_w = std::max(0.0f, supercap::effectivePTarget());
+                const auto decision = supercap::powerDecision();
+                pls.p_target_w = decision.target_w;
                 pls.p_ref_w = static_cast<float>(supercap::powerLimit());
-                pls.boost_eff_w = supercap::effectiveBoostW();
+                pls.boost_eff_w = decision.boost_w;
                 pls.energy_pct = static_cast<float>(state::get<SuperCapState>().energy_pct);
                 pls.scale_factor = 1.0f;
                 pls.timestamp_ms = static_cast<std::uint32_t>(HAL_GetTick());
@@ -404,25 +411,30 @@ extern "C" void StartChassisTask(void*)
         // Slew the local target so switching the boost gear cannot create a
         // one-cycle jump in the current limiter or in the speed-loop demand.
         static float p_target_slew_w = 60.0f;
-        const float requested_p_target = supercap::effectivePTarget();
+        const auto decision = supercap::powerDecision();
+        const float requested_p_target = decision.target_w;
         constexpr float kTargetSlewWPerS = 300.0f;
         const float slew_dt = (std::isfinite(dt_s) && dt_s > 0.0f) ? dt_s : 0.0f;
         const float max_step = kTargetSlewWPerS * slew_dt;
-        p_target_slew_w += std::clamp(requested_p_target - p_target_slew_w,
-                                     -max_step, max_step);
+        // A cutoff must bypass both ramp-down and any positive PI correction.
+        if (requested_p_target <= 0.0f)
+            p_target_slew_w = 0.0f;
+        else
+            p_target_slew_w += std::clamp(requested_p_target - p_target_slew_w,
+                                         -max_step, max_step);
 
         // SC5 慢速外环：用超电实测功率校正模型稳态漂移（默认 OFF）。
         // motor_power_w 只有在超电在线且上报有效时才可信。
         const auto sc_now = state::get<SuperCapState>();
-        const bool measured_ok = sc_now.online && (sc_now.motor_power_w > 0U);
+        const bool measured_ok = requested_p_target > 0.0f && sc_now.online && (sc_now.motor_power_w > 0U);
         power_outer::update(static_cast<float>(sc_now.motor_power_w),
                             p_target_slew_w, measured_ok,
                             state::get<ChassisState>().fault_active, slew_dt);
-        const float p_target_now =
+        const float p_target_now = requested_p_target <= 0.0f ? 0.0f :
             std::max(0.0f, power_outer::applyW(std::max(0.0f, p_target_slew_w)));
         pls.p_target_w          = p_target_now;
         pls.p_ref_w             = static_cast<float>(supercap::powerLimit());
-        pls.boost_eff_w         = supercap::effectiveBoostW();
+        pls.boost_eff_w         = decision.boost_w;
         pls.energy_pct          = static_cast<float>(state::get<SuperCapState>().energy_pct);
         pls.scale_factor        = 1.0f;
         pls.timestamp_ms        = static_cast<std::uint32_t>(HAL_GetTick());

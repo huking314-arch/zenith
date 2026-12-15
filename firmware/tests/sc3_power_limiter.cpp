@@ -54,6 +54,29 @@ int main() {
     for (const float current : invalid.limitedrawcurrent)
         assert(std::isfinite(current));
 
+    // SC5 segmented calibration: fixed low/high ki2 and idle term, with a
+    // continuous transition between 80 W and 100 W.
+    MotorPowerModelParams segmented{};
+    segmented.ki2 = 5.5169e-8f;
+    segmented.kw2 = 3.5757e-8f;
+    segmented.cidlew = 0.05f;
+    segmented.highki2 = segmented.ki2;
+    segmented.highkw2 = 6.421591e-7f;
+    segmented.highcidlew = segmented.cidlew;
+    segmented.segmentthresholdw = 80.0f;
+    segmented.segmentblendwidthw = 20.0f;
+    ChassisPowerLimiter segmented_limiter{segmented};
+    const float p_low = segmented_limiter.predictWheelPowerW(7000.0f, 1000.0f);
+    const float p_mid = segmented_limiter.predictWheelPowerW(7000.0f, 2500.0f);
+    const float p_high = segmented_limiter.predictWheelPowerW(7000.0f, 4000.0f);
+    assert(std::isfinite(p_low) && std::isfinite(p_mid) && std::isfinite(p_high));
+    assert(p_low < p_mid && p_mid < p_high);
+    const auto segmented_limited = segmented_limiter.limit(
+        {12000.0f, 12000.0f, 12000.0f, 12000.0f},
+        {3000.0f, 3000.0f, 3000.0f, 3000.0f}, 100.0f);
+    assert(segmented_limited.was_limited);
+    assert(segmented_limited.predictedlimitedpower_w <= 100.001f);
+
     MotorPowerModelParams difficult{};
     difficult.cidlew = 100.0f;
     ChassisPowerLimiter difficult_limiter{difficult};

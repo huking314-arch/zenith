@@ -181,6 +181,38 @@ def plot(actual: np.ndarray, pred: np.ndarray, path: Path, title: str):
     print(f"图已保存：{path}", file=sys.stderr)
 
 
+def shift_for_lag(data: np.ndarray, lag: int) -> np.ndarray:
+    """Align inputs at t-lag with measured output at t."""
+    if lag < 0 or lag >= len(data):
+        raise ValueError("lag must be >= 0 and smaller than sample count")
+    return data if lag == 0 else np.column_stack([data[:-lag, :8], data[lag:, 8:10]])
+
+
+def fit_segmented(data: np.ndarray, threshold: float, width: float,
+                  ki2: float, cidle: float, kw2_low: float) -> dict:
+    """Fit only high-segment kw2 with fixed ki2 and idle power."""
+    iw, ii, nn = design(data[:, 0:4], data[:, 4:8])
+    base = KT_DEFAULT * iw + ki2 * ii + kw2_low * nn + 4.0 * cidle
+    high = data[:, 8] >= threshold
+    if int(high.sum()) < 10:
+        raise ValueError(f"高段样本不足：{int(high.sum())}")
+    # P - kt*Iw - ki2*Ii - C_total = kw2*N
+    y = data[high, 8] - KT_DEFAULT * iw[high] - ki2 * ii[high] - 4.0 * cidle
+    kw2_high = float(np.dot(nn[high], y) / np.dot(nn[high], nn[high]))
+    return dict(kt=KT_DEFAULT, ki2=ki2, kw2=kw2_low, c_total=4.0 * cidle,
+                c_idle=cidle, highki2=ki2, highkw2=kw2_high,
+                highcidlew=cidle, threshold=threshold, width=width,
+                high_samples=int(high.sum()))
+
+
+def predict_segmented(data: np.ndarray, p: dict) -> np.ndarray:
+    iw, ii, nn = design(data[:, 0:4], data[:, 4:8])
+    low = p["kt"] * iw + p["ki2"] * ii + p["kw2"] * nn + p["c_total"]
+    high = p["kt"] * iw + p["highki2"] * ii + p["highkw2"] * nn + 4.0 * p["highcidlew"]
+    blend = np.clip((low - p["threshold"]) / max(p["width"], 1e-9), 0.0, 1.0)
+    return low + blend * (high - low)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("csv", type=Path, help="训练集 CSV（或唯一数据集）")
@@ -195,6 +227,14 @@ def main() -> int:
                     help="加入 k_abs·Σ|kt·I·rpm| 效率损耗项（第五个参数）")
     ap.add_argument("--lag", type=int, default=-1,
                     help="输入相对输出的帧位移；-1=自动扫描，0=不对齐，N=固定 N 帧")
+    ap.add_argument("--segmented", action="store_true",
+                    help="SC5 分段模型：固定低段 ki2/c_idle，只拟合高段 kw2")
+    ap.add_argument("--segment-threshold", type=float, default=80.0)
+    ap.add_argument("--segment-width", type=float, default=20.0)
+    ap.add_argument("--fixed-ki2", type=float, default=5.5169e-8)
+    ap.add_argument("--fixed-cidle", type=float, default=0.05)
+    ap.add_argument("--low-kw2", type=float, default=3.5757e-8)
+    ap.add_argument("--report", type=Path, help="写入最终参数与指标报告")
     args = ap.parse_args()
 
     train_raw = load_csv(args.csv, args.target)
@@ -211,6 +251,33 @@ def main() -> int:
         val = train[cut:]
         train = train[:cut]
         print(f"按时间切分：训练 {len(train)} / 验证 {len(val)}")
+
+    if args.segmented:
+        lag = 1 if args.lag < 0 else args.lag
+        train_a = shift_for_lag(train, lag)
+        val_a = shift_for_lag(val, lag)
+        params = fit_segmented(train_a, args.segment_threshold, args.segment_width,
+                               args.fixed_ki2, args.fixed_cidle, args.low_kw2)
+        pred_tr = predict_segmented(train_a, params)
+        pred_va = predict_segmented(val_a, params)
+        mt, mv = metrics(train_a[:, 8], pred_tr), metrics(val_a[:, 8], pred_va)
+        print(f"固定 lag = {lag} 帧，分段阈值 {args.segment_threshold:.1f} W，混合宽度 {args.segment_width:.1f} W")
+        print(f"高段样本 {params['high_samples']}，high_kw2 = {params['highkw2']:.9e}")
+        print(f"训练 RMSE {mt['rmse']:.2f} W，验证 RMSE {mv['rmse']:.2f} W，验证 bias {mv['bias']:+.2f} W，peak {mv['peak']:.2f} W")
+        if args.plot:
+            plot(val_a[:, 8], pred_va, args.plot, f"{args.csv.name} / segmented validation")
+        report = (f"SC5 segmented report\nlag={lag}\nthreshold_w={args.segment_threshold}\n"
+                  f"blend_width_w={args.segment_width}\nkt={params['kt']:.12e}\n"
+                  f"ki2={params['ki2']:.12e}\nlow_kw2={params['kw2']:.12e}\n"
+                  f"high_kw2={params['highkw2']:.12e}\nc_idle_w={params['c_idle']:.12e}\n"
+                  f"train_n={mt['n']} train_rmse_w={mt['rmse']:.6f}\n"
+                  f"val_n={mv['n']} val_rmse_w={mv['rmse']:.6f} val_mae_w={mv['mae']:.6f}\n"
+                  f"val_peak_w={mv['peak']:.6f} val_bias_w={mv['bias']:.6f}\n")
+        print(report)
+        if args.report:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(report, encoding="utf-8")
+        return 0 if mv["rmse"] < 5.0 else 2
 
     params = fit(train, args.fit_kt, args.kabs)
     lag, rmses = align_lag(val, params)
