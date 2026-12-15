@@ -18,7 +18,7 @@ int main() {
     assert(!passthrough.was_limited);
     assert(passthrough.limitedrawcurrent == low);
 
-    const auto limited = limiter.limit({6000.0f, 6000.0f, 6000.0f, 6000.0f},
+    const auto limited = limiter.limit({10000.0f, 10000.0f, 10000.0f, 10000.0f},
                                        rpm, 60.0f);
     assert(limited.was_limited);
     assert(limited.predictedlimitedpower_w <= 60.001f);
@@ -76,6 +76,20 @@ int main() {
         {3000.0f, 3000.0f, 3000.0f, 3000.0f}, 100.0f);
     assert(segmented_limited.was_limited);
     assert(segmented_limited.predictedlimitedpower_w <= 100.001f);
+
+    // With 1 W per command unit, unequal wheel loads share one weight.
+    MotorPowerModelParams exact{};
+    exact.ktorquerpm = 1.0f;
+    exact.ki2 = exact.highki2 = exact.kw2 = 0.0f;
+    exact.highkw2 = 10.0f;
+    ChassisPowerLimiter shared{exact};
+    const std::array<float, 4> ones{1, 1, 1, 1};
+    assert(shared.limit({50, 10, 10, 10}, ones, 200).predictedinitialpower_w == 80);
+    assert(shared.limit({60, 10, 10, 10}, ones, 200).predictedinitialpower_w == 110);
+    assert(shared.limit({70, 10, 10, 10}, ones, 200).predictedinitialpower_w == 140);
+    const auto coupled = shared.limit({70, 10, 10, 10}, ones, 95);
+    assert(coupled.predictedlimitedpower_w <= 95 && coupled.predictedlimitedpower_w > 94.99f);
+    assert(shared.limit({70, 20, 20, -20}, ones, 200).predictedinitialpower_w == 125);
 
     MotorPowerModelParams difficult{};
     difficult.cidlew = 100.0f;

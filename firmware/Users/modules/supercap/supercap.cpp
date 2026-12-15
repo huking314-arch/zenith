@@ -37,7 +37,7 @@ namespace supercap
         std::atomic<std::uint32_t>  g_last_rx_ms{0};
         std::atomic<std::uint32_t>  g_rx_count{0};
         std::atomic<std::uint32_t>  g_tx_count{0};
-        std::atomic<bool>           g_enable{false};
+        std::atomic<bool>           g_enable{true};
         std::atomic<std::uint8_t>   g_limit_w{kDefaultLimitW};
         std::atomic<bool>           g_alarm{true};
         // SC4：MCU 侧功率限制器目标（W）。与 DATA[2] 分离，不能混用。
