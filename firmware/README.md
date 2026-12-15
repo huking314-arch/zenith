@@ -1,4 +1,4 @@
-# Zenith 下位机固件 · DM-MC02
+﻿# Zenith 下位机固件 · DM-MC02
 
 问题部分：26.12.04底盘部分在进行与图传遥控连接时出现了RPL解析栈溢出，初步解决方案是扩大RPL的的栈
 
@@ -134,7 +134,7 @@ git switch -c firmware/chassis firmware/main
 | 提示音 `sound` | ON | `sound on|off` | |
 | 位置保持 `poshold` | **ON** | `poshold on|off` | 松杆 + S 档时保持位置 |
 | 航向保持跟随 S 档 `yaw_follow` | ON | `yaw_follow on|off` | |
-| 航向补偿 `yaw` 本身 | OFF | `yaw_switch on` 或 S 档 | 默认 `yawFollow=true` 跟 S 档走 |
+| 航向保持 | **跟档位** | S 档自动开，其它档关 | `yawFollow=true` 时由 S 档（switch=2）自动开关；`yaw_follow off` 后由 `yaw_switch` 手动决定 |
 | **超电使能 `cap_enable`** | **OFF** | **遥控左键（S 档）** 或 `cap_set 1 50` | 上电不会自动发 enable 帧，见下 |
 | 加速档 `boost` | OFF | 暂停键 或 `cap_gear on` | S 档下生效 |
 | 台架模式 `bench` | OFF | `bench on` | 台架命令旁路遥控 |
