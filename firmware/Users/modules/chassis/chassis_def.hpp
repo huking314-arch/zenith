@@ -58,6 +58,13 @@ namespace chassis_def
     constexpr float kRemoteMaxLinearMps = 1.4f;
     constexpr float kRemoteMaxYawRadS = 2.5f;
 
+    // SC8 加速档：平移和自转都取轮速上限对应的最大速度
+    //   平移：v = kMaxWheelRadS × r = 40 × 0.076 = 3.04 m/s
+    //   自转：ω = v / (半轴距+半轮距) = 3.04 / 0.4 = 7.6 rad/s
+    constexpr float kFastMaxLinearMps = kMaxWheelRadS * kWheelRadiusM;
+    constexpr float kFastMaxYawRadS =
+        kMaxWheelRadS * kWheelRadiusM / (kHalfWheelbaseM + kHalfTrackM);
+
     // VT13/VT03 switch position that means "safe: motors off". Position 0 is the
     // default (up) position on the transmitter.
     constexpr std::uint8_t kRemoteSafeSwitch = 0;

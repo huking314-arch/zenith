@@ -60,6 +60,13 @@ namespace supercap
     void setBoostW(float watts);
     [[nodiscard]] float boostW();
 
+    // SC8 档位预设（常规档 / 加速档），由 cap_gear 与暂停键统一切换：
+    //   常规档 fast=false：自动 DATA[2] + 50 W → P_target 100 W，功率闭环 ON，超电使能 ON
+    //   加速档 fast=true ：手动 P_target 300 W（有效约 196 W），开环，超电使能 ON
+    // 上电默认常规档。
+    void applyGearPreset(bool fast);
+    [[nodiscard]] bool fastGear();
+
     /// 本周期实际生效的加速量（已按能量门限折算，可能为 0）。
     [[nodiscard]] float effectiveBoostW();
     [[nodiscard]] safety::Decision powerDecision();

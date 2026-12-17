@@ -25,7 +25,6 @@ namespace island_def
     constexpr FDCAN_HandleTypeDef* kCanBus = &hfdcan2;
 
     //  ESC ID
-    // ESC 5..8：底盘已占用 1..4，C620 的 ID 上限是 8。
     constexpr std::uint8_t kEscIdRightTrack = 5; // 右前：履带
     constexpr std::uint8_t kEscIdLeftTrack = 6;  // 左前：履带
     constexpr std::uint8_t kEscIdLeftLeg = 7;    // 左后：腿关节

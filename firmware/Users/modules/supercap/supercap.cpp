@@ -3,6 +3,7 @@
 #include "dji_m3508.hpp"
 #include "logging.h"
 #include "state.hpp"
+#include "power_outer.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -45,8 +46,12 @@ namespace supercap
         std::atomic<float>          g_p_target_w{50.0f};
     // SC4 自动模式：P_target = DATA[2] + 有效加速量
     std::atomic<bool>           g_auto{true};
-    std::atomic<bool>           g_boost_on{false};
-    std::atomic<float>          g_boost_w{30.0f};
+    // SC8 档位：false = 常规档（自动 50+50 → 100 W，功率闭环 ON），
+    //              true = 加速档（手动 300 W ≈ 196 W，开环）。
+    // 常规档同样使用 50 W 加速量，所以 boost 默认开着、加速量默认 50 W。
+    std::atomic<bool>           g_boost_on{true};
+    std::atomic<float>          g_boost_w{50.0f};
+    std::atomic<bool>           g_fast_gear{false};
     std::atomic<bool>           g_referee_online{true};
     std::atomic<float>          g_buffer_energy_j{-1.0f};
         // 通信质量诊断：帧间隔的最大值、以及"间隔超过 200 ms"的次数（掉线事件计数）
@@ -237,6 +242,35 @@ namespace supercap
     bool boostEnabled()
     {
         return g_boost_on.load(std::memory_order_relaxed);
+    }
+
+    // SC8 档位预设：cap_gear / 暂停键统一切换整套参数。
+    //   常规档：自动 DATA[2] + 50 W = 100 W，功率闭环 ON，超电使能 ON
+    //   加速档：手动 P_target = 300 W（安全层裁剪后约 196 W），功率闭环 OFF（开环），超电使能 ON
+    void applyGearPreset(bool fast)
+    {
+        g_fast_gear.store(fast, std::memory_order_relaxed);
+        g_enable.store(true, std::memory_order_relaxed);
+        if (fast)
+        {
+            g_auto.store(false, std::memory_order_relaxed);
+            g_p_target_w.store(300.0f, std::memory_order_relaxed);
+            g_boost_on.store(true, std::memory_order_relaxed);
+            g_boost_w.store(50.0f, std::memory_order_relaxed);
+            power_outer::setEnabled(false);
+        }
+        else
+        {
+            g_auto.store(true, std::memory_order_relaxed);
+            g_boost_on.store(true, std::memory_order_relaxed);
+            g_boost_w.store(50.0f, std::memory_order_relaxed);
+            power_outer::setEnabled(true);
+        }
+    }
+
+    bool fastGear()
+    {
+        return g_fast_gear.load(std::memory_order_relaxed);
     }
 
     void setBoostW(float watts)

@@ -124,9 +124,13 @@ namespace shell_system
             VofaSetMode(0);
             log_inf("[vofa] OFF: shell console restored");
         }
-        else if (mode == "on" || mode == "power")
+        else if (mode == "on")
         {
             VofaSetMode(1);
+        }
+        else if (mode == "power")
+        {
+            VofaSetMode(2);
         }
         else
         {

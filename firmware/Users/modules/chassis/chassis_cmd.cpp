@@ -258,8 +258,6 @@ namespace chassis_cmd
     {
         return g_bench_override.load(std::memory_order_acquire);
     }
-
-    // ---- 裁判功率上限同步守卫（SC6）----------------------------------------
     // 打开后 DATA[2] 跟随 min(裁判下发值, 本队硬上限)，只降不升。默认打开：
     // 裁判下发 80 W 时行为与手动 50 W 完全一致，规则下调时才自动收紧。
     void setRefLimitEnabled(const bool on)

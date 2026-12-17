@@ -10,6 +10,7 @@
 #include "dji_m3508.hpp"
 #include "fdcan.h"
 #include "logging.h"
+#include "power_outer.hpp"
 #include "state.hpp"
 #include "supercap.hpp"
 #include <cmath>
@@ -366,13 +367,15 @@ bool step(State& s,
         }
         else if (pause_edge && remote.switch_state == chassis_def::kChassisSwitch)
         {
-            const bool next = !supercap::boostEnabled();
-            supercap::setBoostEnabled(next);
-            log_inf("[cap] boost gear %s (ref=%.0f W boost=%.0f W -> P_target=%.0f W)",
-                    next ? "ON" : "OFF",
+            // SC8：整套档位预设切换（常规档 ↔ 加速档）
+            const bool next = !supercap::fastGear();
+            supercap::applyGearPreset(next);
+            log_inf("[cap] gear -> %s (ref=%.0f W boost=%.0f W -> P_target=%.0f W, outer=%s)",
+                    next ? "FAST" : "NORMAL",
                     static_cast<double>(supercap::powerLimit()),
                     static_cast<double>(supercap::effectiveBoostW()),
-                    static_cast<double>(supercap::effectivePTarget()));
+                    static_cast<double>(supercap::effectivePTarget()),
+                    power_outer::enabled() ? "ON" : "OFF");
             if (chassis_cmd::alarmSound())
             {
                 (void)cmd::push(BuzzerCmd{.tone = static_cast<uint16_t>(next ? 6 : 3),
@@ -472,10 +475,16 @@ bool step(State& s,
     // ---- 遥控 S 档 / 其他档位 -----------------------------------------------
     if (use_remote)
     {
+        // SC8 加速档：平移 / 自转都用轮速上限对应的最大速度
+        const bool fast_gear = supercap::fastGear();
+        const float max_linear = fast_gear ? chassis_def::kFastMaxLinearMps
+                                           : chassis_def::kRemoteMaxLinearMps;
+        const float max_yaw = fast_gear ? chassis_def::kFastMaxYawRadS
+                                        : chassis_def::kRemoteMaxYawRadS;
         algo::ChassisTwist twist{
-            .vx_m_s   =  remote.ry * chassis_def::kRemoteMaxLinearMps,
-            .vy_m_s   = -remote.rx * chassis_def::kRemoteMaxLinearMps,
-            .vw_rad_s = -remote.lx * chassis_def::kRemoteMaxYawRadS,
+            .vx_m_s   =  remote.ry * max_linear,
+            .vy_m_s   = -remote.rx * max_linear,
+            .vw_rad_s = -remote.lx * max_yaw,
         };
 
         // 是否在给指令，必须在 applyYaw 之前判断：用补偿后的 twist 会让航向补偿
@@ -576,6 +585,10 @@ bool step(State& s,
             }
             if (omega > spin_cap)
                 omega = spin_cap;    // 减少立即生效：打杆要马上有响应
+
+            // SC8 加速档：自转直接顶到轮速预算上限（平移仍可让路）
+            if (supercap::fastGear())
+                omega = spin_cap;
 
             const float spin_floor =
                 (g_spin_tuning.rate_rad_s < chassis_def::kSpinMinRadS)

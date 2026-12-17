@@ -343,8 +343,8 @@ extern "C" void StartChassisTask(void*)
             tin.cap_online = cap_st.online;
             tin.cap_available = cap_st.available;
             tin.referee_online = ref_st.online;
-            tin.boost_gear = supercap::boostEnabled();
-            tin.climb = island::onlineMask() != 0U;
+            tin.boost_gear = supercap::fastGear();
+            tin.climb = island::active() && island::onlineMask() != 0U;
             tin.energy_pct = cap_st.energy_pct;
             tin.buffer_energy_j = ref_st.buffer_energy_j;
             tin.referee_age_ms = ref_st.online ? ref_st.robot_status_age_ms : 0xFFFFFFFFU;

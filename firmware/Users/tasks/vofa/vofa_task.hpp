@@ -7,6 +7,7 @@
 // 同时打开会让两边都是乱码，所以默认关闭。
 #define VOFA_MODE_OFF 0
 #define VOFA_MODE_ON  1
+#define VOFA_MODE_POWER 2   // 精简功率视图：8 通道
 
 #ifdef __cplusplus
 extern "C" {

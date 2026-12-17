@@ -152,7 +152,7 @@ namespace ui_dashboard
             {
                 if (island::onlineMask() != 0U)
                     p = appendStr(p, "MODE ISLAND");
-                else if (supercap::boostEnabled())
+                else if (supercap::fastGear())
                     p = appendStr(p, "MODE BOOST");
                 else
                     p = appendStr(p, "MODE NORM");

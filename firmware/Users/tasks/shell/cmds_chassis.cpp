@@ -899,12 +899,15 @@ namespace shell_chassis
     {
         if (arg == "on" || arg == "off")
         {
-            supercap::setBoostEnabled(arg == "on");
-            log_inf("[cap_gear] %s  boost=%.0f W  effective=%.0f W  P_target=%.0f W",
-                    arg == "on" ? "BOOST" : "normal",
+            const bool fast = (arg == "on");
+            supercap::applyGearPreset(fast);
+            log_inf("[cap_gear] gear=%s  mode=%s  boost=%.0f W  effective=%.0f W  P_target=%.0f W  outer=%s",
+                    fast ? "FAST" : "NORMAL",
+                    supercap::autoEnabled() ? "auto" : "MANUAL",
                     static_cast<double>(supercap::boostW()),
                     static_cast<double>(supercap::effectiveBoostW()),
-                    static_cast<double>(supercap::effectivePTarget()));
+                    static_cast<double>(supercap::effectivePTarget()),
+                    power_outer::enabled() ? "ON" : "OFF");
         }
         else
         {
@@ -963,7 +966,7 @@ namespace shell_chassis
                 static_cast<unsigned long>(age));
         log_inf("  mode=%s  gear=%s  ref(DATA[2])=%.0f W  boost_eff=%.0f W  energy=%.0f%%",
                 supercap::autoEnabled() ? "auto" : "MANUAL",
-                supercap::boostEnabled() ? "BOOST" : "normal",
+                supercap::fastGear() ? "FAST" : "NORMAL",
                 static_cast<double>(pls.p_ref_w),
                 static_cast<double>(pls.boost_eff_w),
                 static_cast<double>(pls.energy_pct));
